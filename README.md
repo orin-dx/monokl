@@ -91,7 +91,7 @@ truncated[1]{row,field,removed}:
 3. When `help` says `next: --offset N`, run the same query with `--offset N` for the next page. Pages of one query do not overlap.
 4. When `help` says `--min-score 0 for the N rows below relevance P`, add `--min-score 0` to see those rows too. The order and the offsets stay the same.
 5. Narrow with `+term`, `-term` or `--language`. Add `--tests` to search test files.
-6. Open the file at `lineStart`-`lineEnd` only for the row you need. `search: []` with exit 0 means nothing matched.
+6. Open the file at `lineStart`-`lineEnd` only for the row you need. `search: []` followed by `totalCount: 0` with exit 0 means nothing matched.
 
 ## Writing a query
 
@@ -139,7 +139,7 @@ search[2]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevan
 
 ## Errors and exit codes
 
-- **0:** the search ran, even if nothing matched (you get `search: []`).
+- **0:** the search ran, even if nothing matched (you get `search: []` and `totalCount: 0`).
 - **1:** the search failed, for example an invalid regular expression or a directory that doesn't exist. The error is printed on stderr in the same compact format, with the cause.
 - **2:** the command line itself was wrong.
 

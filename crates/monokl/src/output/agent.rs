@@ -210,10 +210,9 @@ pub fn render_search(response: &SearchResponse, view: &SearchView) -> String {
         .map(|block| search_row(block, response.top_score, view.snippet_lines).to_vec())
         .collect();
     let fields = SEARCH_FIELDS.iter().map(|field| (*field).to_owned()).collect();
-    let mut section = michi::Section::toon("search", fields, rows);
-    if response.truncated {
-        section = section.total_count(Some(response.total_blocks_before_truncation));
-    }
+    // michi prints `totalCount` only when it exceeds the rows shown, or is 0 for an empty list.
+    let section =
+        michi::Section::toon("search", fields, rows).total_count(Some(response.total_blocks_before_truncation));
     michi::AgentResponse::new("search")
         .section(section)
         .hints(search_hints(response, view))
@@ -1463,6 +1462,18 @@ mod error_tests {
 
         assert_eq!(domain_err.message(), "io: failed to read /x");
         assert_eq!(domain_err.causes(), vec!["boom"]);
+    }
+
+    // The path comes from the command line, so a credential-shaped value in it is removed from the error text.
+    #[test]
+    fn a_credential_in_a_path_is_redacted_in_the_message_and_the_cause() {
+        let err: MonoklError =
+            crate::file_io::FileIoError::read("./token=abc", std::io::Error::other("bad Authorization: Bearer xyz"))
+                .into();
+        let domain_err = err.to_domain_error();
+
+        assert_eq!(domain_err.message(), "io: failed to read ./token=[REDACTED]");
+        assert_eq!(domain_err.causes(), vec!["bad Authorization: Bearer [REDACTED]"]);
     }
 
     #[test]
