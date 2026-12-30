@@ -237,7 +237,7 @@ fn relativize(path: &mut Utf8PathBuf, base: &Utf8PathBuf) {
 }
 
 fn error_text(error: &MonoklError) -> String {
-    error.to_domain_error().render()
+    error.to_domain_error().render(michi::OutputFormat::Text)
 }
 
 #[cfg(test)]

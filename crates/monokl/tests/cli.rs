@@ -94,8 +94,8 @@ fn a_query_that_matches_no_file_of_a_populated_tree_exits_zero_with_the_empty_re
     std::fs::write(dir.path().join("a.ts"), "export const alpha = 1;\n").unwrap();
     let output = monokl_in(dir.path(), &["search", "zzzqqqxx", "."]);
     assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
-    assert!(stdout(&output).starts_with("search: []\n"), "got: {}", stdout(&output));
-    assert!(!stdout(&output).contains("totalCount"), "got: {}", stdout(&output));
+    // michi's one empty state: `totalCount: 0` says zero results, not a list that was dropped.
+    assert!(stdout(&output).starts_with("search: []\ntotalCount: 0\n"), "got: {}", stdout(&output));
     assert_eq!(stderr(&output), "");
 }
 
@@ -291,7 +291,7 @@ fn a_query_with_no_positive_terms_says_so() {
     assert!(output.status.success());
     assert_eq!(
         stdout(&output),
-        "search: []\nhelp[2]: query has no positive terms; add a term without a leading `-`,\
+        "search: []\ntotalCount: 0\nhelp[2]: query has no positive terms; add a term without a leading `-`,\
          \"only declarations and the members of their classes, objects, impls and traits are searched; for text in tests, calls or config try rg\"\n"
     );
 }

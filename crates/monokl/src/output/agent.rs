@@ -771,7 +771,7 @@ mod projection_tests {
 
         assert_eq!(
             render_search(&response, &SearchView::default()),
-            "search: []\n\
+            "search: []\ntotalCount: 0\n\
              help[4]: \"1 file degraded: parse errors: c.ts\",query has no positive terms,\
              \"2 files skipped: unreadable: a.ts, b.ts\",\
              \"only declarations and the members of their classes, objects, impls and traits are searched; for text in tests, calls or config try rg\""
@@ -1344,9 +1344,9 @@ impl ToDomainError for MonoklError {
             MonoklError::Walk { source, .. } => walk_error_code(source),
         };
 
-        let mut domain_err = michi::DomainError::from_error_with_causes(code, self).retryable(false);
         // Prefixed after from_error_with_causes, which compares each cause against the unprefixed message to skip repeats.
-        domain_err.message = format!("{}: {}", self.monokl_code(), domain_err.message);
+        let mut domain_err =
+            michi::DomainError::from_error_with_causes(code, self).retryable(false).context(self.monokl_code());
 
         domain_err = match self {
             MonoklError::TooManyTerms { count, limit } => {
@@ -1390,15 +1390,15 @@ mod error_tests {
     #[test]
     fn error_code_mapping() {
         assert_eq!(
-            MonoklError::NonUtf8Path { path: std::path::PathBuf::from("/x") }.to_domain_error().code,
+            MonoklError::NonUtf8Path { path: std::path::PathBuf::from("/x") }.to_domain_error().code(),
             michi::ErrorCode::InvalidInput
         );
 
         // `Walk` is covered by the walk-specific tests.
         let regex_err: MonoklError = grep_regex::RegexMatcherBuilder::new().build("(").unwrap_err().into();
-        assert_eq!(regex_err.to_domain_error().code, michi::ErrorCode::InvalidInput);
+        assert_eq!(regex_err.to_domain_error().code(), michi::ErrorCode::InvalidInput);
         assert_eq!(
-            MonoklError::TooManyTerms { count: 1, limit: 1 }.to_domain_error().code,
+            MonoklError::TooManyTerms { count: 1, limit: 1 }.to_domain_error().code(),
             michi::ErrorCode::InvalidInput
         );
     }
@@ -1409,11 +1409,9 @@ mod error_tests {
             ignore::Error::Loop { ancestor: std::path::PathBuf::from("/a"), child: std::path::PathBuf::from("/a/b") };
         let err = MonoklError::Walk { path: Utf8PathBuf::from("/x"), source: loop_err };
         let domain_err = err.to_domain_error();
-        assert_eq!(domain_err.code, michi::ErrorCode::ExternalFailure);
-        assert!(!domain_err.retryable, "monokl errors must never be retryable");
-        let michi_err = michi::Error::Domain(domain_err);
-        assert_eq!(michi_err.class(), michi::ErrorClass::Internal, "must not classify as Transient");
-        assert!(!michi_err.is_retryable());
+        assert_eq!(domain_err.code(), michi::ErrorCode::ExternalFailure);
+        assert!(!domain_err.is_retryable(), "monokl errors must never be retryable");
+        assert_eq!(domain_err.class(), michi::ErrorClass::Internal, "must not classify as Transient");
     }
 
     #[test]
@@ -1421,8 +1419,8 @@ mod error_tests {
         // `path` appears only in `Walk`'s own display text, never in the wrapped error's.
         let err = MonoklError::Walk { path: Utf8PathBuf::from("/some/root"), source: ignore::Error::InvalidDefinition };
         let domain_err = err.to_domain_error();
-        assert!(domain_err.message.contains("/some/root"), "got: {}", domain_err.message);
-        assert!(domain_err.message.starts_with("walk: walker error at /some/root"), "got: {}", domain_err.message);
+        assert!(domain_err.message().contains("/some/root"), "got: {}", domain_err.message());
+        assert!(domain_err.message().starts_with("walk: walker error at /some/root"), "got: {}", domain_err.message());
     }
 
     // michi escapes line breaks when it renders, so a multi-line message stays whole and adds no rendered lines.
@@ -1434,10 +1432,15 @@ mod error_tests {
         };
         let domain_err = err.to_domain_error();
 
-        assert_eq!(domain_err.message, "walk: walker error at line one\nline two");
-        assert_eq!(domain_err.causes, vec!["invalid definition (format is type:glob, e.g., html:*.html)"]);
-        assert!(domain_err.hints.is_empty(), "got: {:?}", domain_err.hints);
-        assert_eq!(domain_err.render().lines().count(), 4, "got: {}", domain_err.render());
+        assert_eq!(domain_err.message(), "walk: walker error at line one\nline two");
+        assert_eq!(domain_err.causes(), vec!["invalid definition (format is type:glob, e.g., html:*.html)"]);
+        assert!(domain_err.hints().is_empty(), "got: {:?}", domain_err.hints());
+        assert_eq!(
+            domain_err.render(michi::OutputFormat::Text).lines().count(),
+            4,
+            "got: {}",
+            domain_err.render(michi::OutputFormat::Text)
+        );
     }
 
     // `ignore::Error` has no `source()`, so the chain is the one wrapped walker error.
@@ -1447,9 +1450,9 @@ mod error_tests {
         let err = MonoklError::Walk { path: Utf8PathBuf::from("/x"), source };
         let domain_err = err.to_domain_error();
 
-        assert_eq!(domain_err.message, "walk: walker error at /x");
-        assert_eq!(domain_err.causes, vec!["io line one\nio line two"]);
-        assert!(domain_err.hints.is_empty(), "got: {:?}", domain_err.hints);
+        assert_eq!(domain_err.message(), "walk: walker error at /x");
+        assert_eq!(domain_err.causes(), vec!["io line one\nio line two"]);
+        assert!(domain_err.hints().is_empty(), "got: {:?}", domain_err.hints());
     }
 
     // `Io` is transparent, so its message already is `FileIoError`'s; the cause is the `io::Error` beneath it, once.
@@ -1458,8 +1461,8 @@ mod error_tests {
         let err: MonoklError = crate::file_io::FileIoError::read("/x", std::io::Error::other("boom")).into();
         let domain_err = err.to_domain_error();
 
-        assert_eq!(domain_err.message, "io: failed to read /x");
-        assert_eq!(domain_err.causes, vec!["boom"]);
+        assert_eq!(domain_err.message(), "io: failed to read /x");
+        assert_eq!(domain_err.causes(), vec!["boom"]);
     }
 
     #[test]
@@ -1467,11 +1470,11 @@ mod error_tests {
         let err = MonoklError::TooManyTerms { count: 12, limit: 8 };
         let domain_err = err.to_domain_error();
         assert!(
-            domain_err.hints.iter().any(|h| h.as_str() == "you supplied 12 terms; the limit is 8"),
+            domain_err.hints().iter().any(|h| h.as_str() == "you supplied 12 terms; the limit is 8"),
             "got: {:?}",
-            domain_err.hints
+            domain_err.hints()
         );
-        assert!(domain_err.recovery.is_none(), "search has no maxTerms flag to recover with");
+        assert!(domain_err.get_recovery().is_none(), "search has no maxTerms flag to recover with");
     }
 
     #[test]
@@ -1479,17 +1482,17 @@ mod error_tests {
         let io_err = ignore::Error::Io(std::io::Error::from(std::io::ErrorKind::NotADirectory));
         let err = MonoklError::Walk { path: Utf8PathBuf::from("/x/a.ts"), source: io_err };
         let domain_err = err.to_domain_error();
-        assert_eq!(domain_err.code, michi::ErrorCode::InvalidInput);
-        assert!(domain_err.message.contains("/x/a.ts"), "got: {}", domain_err.message);
+        assert_eq!(domain_err.code(), michi::ErrorCode::InvalidInput);
+        assert!(domain_err.message().contains("/x/a.ts"), "got: {}", domain_err.message());
     }
 
     #[test]
     fn remaining_variants_get_no_enrichment_beyond_head() {
         let err = MonoklError::NonUtf8Path { path: std::path::PathBuf::from("/bad") };
         let domain_err = err.to_domain_error();
-        assert!(domain_err.hints.is_empty(), "got: {:?}", domain_err.hints);
-        assert!(domain_err.causes.is_empty(), "got: {:?}", domain_err.causes);
-        assert!(domain_err.recovery.is_none());
+        assert!(domain_err.hints().is_empty(), "got: {:?}", domain_err.hints());
+        assert!(domain_err.causes().is_empty(), "got: {:?}", domain_err.causes());
+        assert!(domain_err.get_recovery().is_none());
     }
 
     #[test]
@@ -1497,14 +1500,14 @@ mod error_tests {
         let glob_err = ignore::overrides::OverrideBuilder::new(".").add("[").unwrap_err();
         assert!(matches!(glob_err, ignore::Error::Glob { .. }), "expected a bare Glob error, got: {glob_err:?}");
         let err = MonoklError::Walk { path: Utf8PathBuf::from("/x"), source: glob_err };
-        assert_eq!(err.to_domain_error().code, michi::ErrorCode::InvalidInput);
+        assert_eq!(err.to_domain_error().code(), michi::ErrorCode::InvalidInput);
     }
 
     #[test]
     fn walk_io_not_found_maps_to_not_found() {
         let io_err = ignore::Error::Io(std::io::Error::new(std::io::ErrorKind::NotFound, "gone"));
         let err = MonoklError::Walk { path: Utf8PathBuf::from("/x"), source: io_err };
-        assert_eq!(err.to_domain_error().code, michi::ErrorCode::NotFound);
+        assert_eq!(err.to_domain_error().code(), michi::ErrorCode::NotFound);
     }
 
     #[test]
@@ -1512,6 +1515,6 @@ mod error_tests {
         let loop_err =
             ignore::Error::Loop { ancestor: std::path::PathBuf::from("/a"), child: std::path::PathBuf::from("/a/b") };
         let err = MonoklError::Walk { path: Utf8PathBuf::from("/x"), source: loop_err };
-        assert_eq!(err.to_domain_error().code, michi::ErrorCode::ExternalFailure);
+        assert_eq!(err.to_domain_error().code(), michi::ErrorCode::ExternalFailure);
     }
 }
