@@ -713,3 +713,10 @@ Two changes, each with its own reason, shipped together because the second remov
   Over the 222 queries, tokens fall from 118,601 to 107,918 in total (9.0%), the median from 448.5 to 405.5 (9.6%) and the p90 from 1,120 to 1,033 (7.8%). Bytes fall less: 385,471 to 367,483 in total (4.7%), the median 1,460.5 to 1,392, the p90 3,623 to 3,434. The digits of a 6-decimal float tokenize badly, so bytes understate the saving, as the study found.
 - **Harness** (`just rg-compare`): every set equals main's (identifiers 59/59, questions 17/18, members 15/16, Rust fd 22/24, held-out 32/33 and 22/22, held-out Rust 35/36, react-hook-form 14/14), and `scripts/agent-cost.py` answerable in one turn is 206 of 222, as before.
 - **Left open.** A reader that wants the raw score has no way to get it. Whether a model uses `relevance` is not measured; the study counted tokens, not behavior.
+
+## 53. The Rust pin is 1.101.0 and the MSRV is 1.98 (2026-12-30)
+
+- **Decision.** `.prototools` pins Rust 1.101.0, and `rust-version` is 1.98. CI's MSRV job reads `rust-version`, so it checks 1.98 with no other edit.
+- **Why 1.98.** The next OXC (0.159) and `ra_ap_syntax` (0.0.363) releases need it, and the owner approved the raise. The raise is its own change so a regression from the toolchain is separate from one from the parsers.
+- **Lints that moved.** Clippy reads `rust-version`, so the raise turned on `map_unwrap_or`'s `map_or_default` suggestion (`rank/boost.rs`). Cargo 1.101 warns on unused `[workspace.package]` fields, so `version` and `keywords` left the table; no crate inherits them. Clippy 1.98 flags `float_cmp` on `assert_eq!` of two `f64`s where 1.101 does not, so `readme_defaults` compares `to_bits()`, which passes on both.
+- **Checked.** `cargo clippy --workspace --all-targets` with and without default features is clean on 1.98 and 1.101.0, and `cargo +1.98 check --workspace --all-targets --all-features --locked` passes.
