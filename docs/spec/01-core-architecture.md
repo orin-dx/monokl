@@ -137,7 +137,7 @@ workspace = true
 The `moon.yml`:
 
 ```yaml
-$schema: 'https://moonrepo.dev/schemas/project.json'
+$schema: 'https://titon.dev/schemas/v2/project.json'
 id: 'monokl'
 layer: 'library'
 language: 'rust'
