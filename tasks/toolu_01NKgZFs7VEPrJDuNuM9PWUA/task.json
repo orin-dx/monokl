@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01NKgZFs7VEPrJDuNuM9PWUA",
+  "agent_id": "a58dadb308ba2909a",
+  "subagent_type": "general-purpose",
+  "task_description": "Upgrade Callisto 0.22 -> 0.24",
+  "token_usage": {
+    "input_tokens": 90,
+    "cache_creation_tokens": 119554,
+    "cache_read_tokens": 4488133,
+    "output_tokens": 15426,
+    "api_call_count": 45
+  },
+  "started_at": "2026-12-30T13:57:35.959807-08:00",
+  "completed_at": "2026-12-30T14:10:27.496135-08:00"
+}

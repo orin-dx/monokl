@@ -1,0 +1,56 @@
+{
+  "cli_version": "0.14.2-nightly.202612240615.360fff117",
+  "checkpoint_id": "01MB4GD1RREKERSWKKNMEXZZGD",
+  "strategy": "manual-commit",
+  "branch": "chore/rust-1.101",
+  "checkpoints_count": 4,
+  "files_touched": [
+    ".changeset/msrv-1-98.md",
+    ".prototools",
+    "Cargo.toml",
+    "crates/monokl/src/rank/boost.rs",
+    "crates/monokl/tests/readme_defaults.rs",
+    "docs/spec/05-research-and-decisions.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 12,
+    "cache_creation_tokens": 28935,
+    "cache_read_tokens": 5371021,
+    "output_tokens": 11594,
+    "api_call_count": 6,
+    "subagent_tokens": {
+      "input_tokens": 192,
+      "cache_creation_tokens": 320584,
+      "cache_read_tokens": 12581720,
+      "output_tokens": 128356,
+      "api_call_count": 96
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 205,
+    "layers": {
+      "betterleaks": 18,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 38,
+      "credentialed_uri": 0,
+      "entropy": 221,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "written_by_commits": [
+    "1c34bfa99b56c25319f57cc8c4917d5ff5750e1e"
+  ]
+}

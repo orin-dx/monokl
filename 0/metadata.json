@@ -1,0 +1,212 @@
+{
+  "cli_version": "0.14.2-nightly.202612240615.360fff117",
+  "checkpoint_id": "01MB4GD1RREKERSWKKNMEXZZGD",
+  "session_id": "5bd0620b-ff9a-4f78-8d5f-5208ce4257e8",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-30T22:16:43.213827Z",
+  "branch": "chore/rust-1.101",
+  "checkpoints_count": 4,
+  "files_touched": [
+    ".changeset/msrv-1-98.md",
+    ".prototools",
+    "Cargo.toml",
+    "crates/monokl/src/rank/boost.rs",
+    "crates/monokl/tests/readme_defaults.rs",
+    "docs/spec/05-research-and-decisions.md"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-sonnet-5-5",
+  "turn_id": "aeafd18a9e1a",
+  "previous_checkpoint_id": "01MB4G07049NVPF94WR0KF5YYH",
+  "checkpoint_transcript_start": 32663,
+  "transcript_lines_at_start": 32663,
+  "compact_transcript_start": 2288,
+  "token_usage": {
+    "input_tokens": 12,
+    "cache_creation_tokens": 28935,
+    "cache_read_tokens": 5371021,
+    "output_tokens": 11594,
+    "api_call_count": 6,
+    "subagent_tokens": {
+      "input_tokens": 192,
+      "cache_creation_tokens": 320584,
+      "cache_read_tokens": 12581720,
+      "output_tokens": 128356,
+      "api_call_count": 96
+    },
+    "subagent_tokens_complete": true
+  },
+  "session_token_usage": {
+    "input_tokens": 4020,
+    "cache_creation_tokens": 31976726,
+    "cache_read_tokens": 871636237,
+    "output_tokens": 1509414,
+    "api_call_count": 1815,
+    "subagent_tokens": {
+      "input_tokens": 16926,
+      "cache_creation_tokens": 27994791,
+      "cache_read_tokens": 1163172932,
+      "output_tokens": 4966915,
+      "api_call_count": 8057
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 205,
+    "layers": {
+      "betterleaks": 18,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 38,
+      "credentialed_uri": 0,
+      "entropy": 221,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "claude-skill-toolu_015gXm1oDQ4FhksuCNB37dqo",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "ranger:audit"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "24325bc8e7f4",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 11136,
+        "end": 11137,
+        "entry_ids": [
+          "a9eca2be-3cc2-48f0-b255-29385ce3fe07"
+        ],
+        "tool_use_id": "toolu_015gXm1oDQ4FhksuCNB37dqo"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_015gXm1oDQ4FhksuCNB37dqo"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: ranger:audit",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_01X9ZVQUhi6x35paemiVTLf1",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "workflow-authoring"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "24325bc8e7f4",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 13286,
+        "end": 13287,
+        "entry_ids": [
+          "9547cc49-b4bf-491c-9542-2d17cb57dd9b"
+        ],
+        "tool_use_id": "toolu_01X9ZVQUhi6x35paemiVTLf1"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_01X9ZVQUhi6x35paemiVTLf1"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: workflow-authoring",
+        "default_collapsed": true
+      }
+    }
+  ],
+  "session_metrics": {
+    "turn_count": 9
+  },
+  "summary": {
+    "intent": "Run a full architecture evaluation of monokl (a code-search CLI) covering performance, sanity and security, modelled on the earlier Callisto and Firkin evaluations, while managing dependency-upgrade and CI PRs in parallel via subagents.",
+    "outcome": "Callisto 0.24.0 PR #134 was reviewed and a merge order for five open PRs was proposed. Three of five evaluation reports (external research, Callisto/Firkin history, monokl as-built) are in, and two measured security and performance agents were launched. The final synthesis has not been written.",
+    "learnings": {
+      "repo": [
+        "monokl AGENTS.md rule: nothing is skipped without a count. A NUL-containing .ts file is dropped silently (text_search.rs:414), and apply_budget's row-count check is only a debug_assert, so release builds truncate silently.",
+        "ADR 0004 (stateless, no persistent index) holds. External research and as-built findings both support keeping it.",
+        "Language is a closed enum, and Rust/C-family specifics (Impl, Macro, where_start, test_blocks, stop words, snippet comment prefixes) sit in shared code. A third language means editing core, and Python's indentation would redesign the nesting scan.",
+        "Stack-overflow safety relies on a heuristic nesting lexer (nesting.rs, 880 lines plus 861 lines of fuzz tests). The repo's own decision log says 'evidence, not proof', and an overflow aborts the whole process.",
+        "Regex-only and stop-word-only queries have no BM25 terms, so every row prints relevance 100 in path order with no diagnostic.",
+        "Recall matches by substring but BM25 tf uses exact tokens, so 'form' matches formatCurrency but scores 0.",
+        "The analyzer only turns declaration statements into blocks. app.get(..., function h(){}) and module.exports.x = function(){} return nothing.",
+        "A '-term' exclusion query walks and reads all files twice (302 ms vs 529 ms on the TS repo).",
+        "Decision-log sections disagree on regex:\\b memory (1.7-2.1 GB in §43 vs 232 MB in §49), and the discrepancy is unreconciled.",
+        "Every module is pub (~107 items), and 0.5 to 0.8 shipped three breaking minors in nine days. ADR 0003's boundary test was never written, and spec 08 (Workspace/Snapshot) has no code.",
+        "Callisto 0.24 removed `verification: require` and the `version:` inputs. The execute job lost id-token, and only attest has it. check-drift.sh reads the `# vX.Y.Z` comments.",
+        "Files modified this session: .changeset/msrv-1-98.md, .prototools, Cargo.toml, crates/monokl/src/rank/boost.rs, crates/monokl/tests/readme_defaults.rs, docs/spec/05-research-and-decisions.md."
+      ],
+      "code": [
+        {
+          "path": "crates/monokl/src/output/agent.rs",
+          "line": 63,
+          "end_line": 112,
+          "finding": "Untrusted content (snippet, symbolSignature, file, diagnostics) reaches output verbatim with only quote/newline/backslash escaping and no untrusted-content marking. Forged help/search lines stayed inert."
+        },
+        {
+          "path": "crates/monokl/src/pipeline/mod.rs",
+          "line": 496,
+          "end_line": 499,
+          "finding": "Degradation is flattened into free-text Diagnostic.message, so diagnostics are stringly typed."
+        },
+        {
+          "path": "crates/monokl/src/pipeline/mod.rs",
+          "line": 657,
+          "finding": "Literal query terms are escaped and then un-escaped, and QueryPlan can panic."
+        },
+        {
+          "path": "crates/monokl/src/rank/budget.rs",
+          "line": 111,
+          "finding": "The row-count invariant in apply_budget is only a debug_assert, so release builds truncate silently."
+        },
+        {
+          "path": "crates/monokl/src/types.rs",
+          "line": 57,
+          "end_line": 92,
+          "finding": "CodeBlock has four redundant field pairs, all pub, and parent_index indexes blocks ++ test_blocks, so invariants are held by tests and not types."
+        },
+        {
+          "path": "crates/monokl/src/error.rs",
+          "line": 3,
+          "end_line": 4,
+          "finding": "The doc comment claims render_search returns DomainError, but it returns String."
+        }
+      ],
+      "workflow": null
+    },
+    "friction": [
+      "The machine is heavily loaded (load ~98), so timings are noisy and only large ratios are indicative.",
+      "The as-built agent was sandbox-blocked from `/usr/bin/time -l` and ran no cargo, tests or cargo deny. It used a stale 0.7.0 binary for probes.",
+      "The Agentic-Grep PDF came back as binary, so only its abstract was read.",
+      "The Antigravity Firkin transcript has no tool output, so its rubric is unrecoverable, and no evaluation docs are committed in either repo.",
+      "Several research claims could not be verified, and the agent cited 'stress 1.2-1.5×' and 'regex:. 1.6×' figures it could not locate.",
+      "The macOS runner problem blocks full CI on the other PRs until #135 is proven."
+    ],
+    "open_items": [
+      "Wait for the measured security and measured performance agent reports, then write the verdict-first synthesis and publish it.",
+      "Merge order: #135 (macOS runner fix) first, then #130 and #132 after rebase, then #133, and #134 last (conflicts with #130 over ci.yml pins).",
+      "After the next release, run `just verify-release <version>` and check one macOS build leg and that attest and execute succeeded, since publish and attestation were not rehearsable.",
+      "Build agents still running: michi 0.12 follow-ups (#133), Rust 1.101 and parsers, the macOS fix.",
+      "Candidate adoptions: outline mode with a token budget (top priority), output sanitisation (ESC/CSI/OSC, bidi, Unicode tags, zero-width, with counted diagnostics), a gold-set ranking harness in CI, parser-version pinning with differential parse tests, tool-description shaping, small fuzzing of query/ and the nesting scan, and advisory cargo-semver-checks.",
+      "Experiments pending a gold set: BM25F-style tf injection, snippet-line choice, per-file row cap, score-knee cut.",
+      "Fix the ranking bug where regex-only queries all get relevance 100 with no diagnostic. Add diagnostics for NUL-file drops. Promote the debug_assert in apply_budget.",
+      "Verify the security gaps in the real binary: symlink containment, FIFO named x.ts blocking, and whether git is spawned.",
+      "Reconcile the §43 vs §49 memory figures in the decision log, and fix the stale docs (error.rs comment, nonexistent benches/ directory)."
+    ]
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01S1pNVwVDxdJEuU4WCMUDNn",
+  "agent_id": "af7563faad874bb93",
+  "subagent_type": "general-purpose",
+  "task_description": "Mine Callisto and Firkin architecture evaluation history",
+  "token_usage": {
+    "input_tokens": 102,
+    "cache_creation_tokens": 256229,
+    "cache_read_tokens": 6589745,
+    "output_tokens": 38612,
+    "api_call_count": 50
+  },
+  "started_at": "2026-12-30T14:05:00.968889-08:00",
+  "completed_at": "2026-12-30T14:12:06.851662-08:00"
+}
