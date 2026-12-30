@@ -58,13 +58,13 @@ camino = "1.2"
 rustc-hash = "2.1"
 
 # OXC (released in lockstep; bump together)
-oxc_parser = "0.152"
-oxc_ast = "0.152"
-oxc_span = "0.152"
-oxc_allocator = "0.152"
+oxc_parser = "0.164"
+oxc_ast = "0.164"
+oxc_span = "0.164"
+oxc_allocator = "0.164"
 
 # rust-analyzer's syntax crate
-ra_ap_syntax = "0.0.349"
+ra_ap_syntax = "0.0.374"
 
 # Search
 ignore = "0.4"
