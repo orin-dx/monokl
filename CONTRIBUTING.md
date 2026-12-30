@@ -4,7 +4,7 @@ By participating in this project, you agree to abide by the [Code of Conduct](./
 
 ## Setup
 
-[proto](https://moonrepo.dev/proto) pins the toolchain in `.prototools`; [just](https://just.systems) runs every task.
+[proto](https://titon.dev/proto) pins the toolchain in `.prototools`; [just](https://just.systems) runs every task.
 
 ```bash
 just setup          # install the pinned Rust and moon, install git hooks

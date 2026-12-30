@@ -1,5 +1,5 @@
-# https://moonrepo.dev/docs/config/toolchain
-$schema: "https://moonrepo.dev/schemas/toolchains.json"
+# https://titon.dev/moon/docs/toolchain
+$schema: "https://titon.dev/schemas/v2/toolchains.json"
 
 rust:
   versionFromPrototools: true
