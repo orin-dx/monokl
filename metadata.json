@@ -1,0 +1,56 @@
+{
+  "cli_version": "0.14.2-nightly.202612240615.360fff117",
+  "checkpoint_id": "01MB4HBVEQK000JG089A6PXCXV",
+  "strategy": "manual-commit",
+  "branch": "deps/parsers",
+  "checkpoints_count": 2,
+  "files_touched": [
+    ".changeset/parser-upgrade.md",
+    "Cargo.lock",
+    "Cargo.toml",
+    "crates/monokl/src/analysis/rust/parse.rs",
+    "crates/monokl/src/analysis/ts/parse.rs",
+    "docs/spec/05-research-and-decisions.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 10,
+    "cache_creation_tokens": 16718,
+    "cache_read_tokens": 4611777,
+    "output_tokens": 4223,
+    "api_call_count": 5,
+    "subagent_tokens": {
+      "input_tokens": 246,
+      "cache_creation_tokens": 208361,
+      "cache_read_tokens": 17525231,
+      "output_tokens": 79617,
+      "api_call_count": 122
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 228,
+    "layers": {
+      "betterleaks": 18,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 38,
+      "credentialed_uri": 0,
+      "entropy": 244,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "written_by_commits": [
+    "4769d311eb84452cfa234b2a8050b3a9f81aed86"
+  ]
+}

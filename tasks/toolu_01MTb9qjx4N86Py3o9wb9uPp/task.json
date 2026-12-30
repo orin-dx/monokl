@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01MTb9qjx4N86Py3o9wb9uPp",
+  "agent_id": "a4435a83cbd73165e",
+  "subagent_type": "general-purpose",
+  "task_description": "Fix macOS CI runner label so jobs start",
+  "token_usage": {
+    "input_tokens": 58,
+    "cache_creation_tokens": 71997,
+    "cache_read_tokens": 1855011,
+    "output_tokens": 6281,
+    "api_call_count": 28
+  },
+  "started_at": "2026-12-30T14:08:16.850489-08:00",
+  "completed_at": "2026-12-30T14:26:09.348323-08:00"
+}

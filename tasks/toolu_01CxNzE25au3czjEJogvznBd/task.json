@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01CxNzE25au3czjEJogvznBd",
+  "agent_id": "ab581d02ef344e95a",
+  "subagent_type": "general-purpose",
+  "task_description": "Finish michi 0.12 migration (PR 133)",
+  "token_usage": {
+    "input_tokens": 126,
+    "cache_creation_tokens": 137519,
+    "cache_read_tokens": 7257136,
+    "output_tokens": 20155,
+    "api_call_count": 63
+  },
+  "started_at": "2026-12-30T13:57:35.951416-08:00",
+  "completed_at": "2026-12-30T14:20:06.667568-08:00"
+}
