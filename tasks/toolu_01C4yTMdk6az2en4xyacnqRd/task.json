@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01C4yTMdk6az2en4xyacnqRd",
+  "agent_id": "aeacfe1fc3c407a89",
+  "subagent_type": "general-purpose",
+  "task_description": "Survey sibling repos and open PRs for monokl adoption",
+  "token_usage": {
+    "input_tokens": 152,
+    "cache_creation_tokens": 235081,
+    "cache_read_tokens": 10918962,
+    "output_tokens": 54614,
+    "api_call_count": 76
+  },
+  "started_at": "2026-12-30T13:52:52.879534-08:00",
+  "completed_at": "2026-12-30T14:07:26.598648-08:00"
+}

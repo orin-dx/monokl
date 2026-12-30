@@ -1,0 +1,191 @@
+{
+  "cli_version": "0.14.2-nightly.202612240615.360fff117",
+  "checkpoint_id": "01MB4FZC38RE3B6Q97DTN0CXT9",
+  "session_id": "5bd0620b-ff9a-4f78-8d5f-5208ce4257e8",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-30T22:09:39.631687Z",
+  "branch": "chore/callisto-0.24",
+  "checkpoints_count": 5,
+  "files_touched": [
+    ".github/dependabot.yml",
+    ".github/workflows/callisto-release.yml",
+    ".github/workflows/ci.yml",
+    ".prototools",
+    "CONTRIBUTING.md",
+    "scripts/check-drift.sh"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-sonnet-5-5",
+  "turn_id": "24325bc8e7f4",
+  "previous_checkpoint_id": "",
+  "compact_transcript_start": 0,
+  "token_usage": {
+    "input_tokens": 32,
+    "cache_creation_tokens": 884169,
+    "cache_read_tokens": 12670831,
+    "output_tokens": 34648,
+    "api_call_count": 16,
+    "subagent_tokens": {
+      "input_tokens": 580,
+      "cache_creation_tokens": 1178738,
+      "cache_read_tokens": 32124345,
+      "output_tokens": 135774,
+      "api_call_count": 289
+    },
+    "subagent_tokens_complete": true
+  },
+  "session_token_usage": {
+    "input_tokens": 4008,
+    "cache_creation_tokens": 31947791,
+    "cache_read_tokens": 866265216,
+    "output_tokens": 1497820,
+    "api_call_count": 1809,
+    "subagent_tokens": {
+      "input_tokens": 16708,
+      "cache_creation_tokens": 27628136,
+      "cache_read_tokens": 1148155000,
+      "output_tokens": 4830881,
+      "api_call_count": 7948
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 192,
+    "layers": {
+      "betterleaks": 18,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 38,
+      "credentialed_uri": 0,
+      "entropy": 208,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "claude-skill-toolu_015gXm1oDQ4FhksuCNB37dqo",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "ranger:audit"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "24325bc8e7f4",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 11136,
+        "end": 11137,
+        "entry_ids": [
+          "a9eca2be-3cc2-48f0-b255-29385ce3fe07"
+        ],
+        "tool_use_id": "toolu_015gXm1oDQ4FhksuCNB37dqo"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_015gXm1oDQ4FhksuCNB37dqo"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: ranger:audit",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_01X9ZVQUhi6x35paemiVTLf1",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "workflow-authoring"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "24325bc8e7f4",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 13286,
+        "end": 13287,
+        "entry_ids": [
+          "9547cc49-b4bf-491c-9542-2d17cb57dd9b"
+        ],
+        "tool_use_id": "toolu_01X9ZVQUhi6x35paemiVTLf1"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_01X9ZVQUhi6x35paemiVTLf1"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: workflow-authoring",
+        "default_collapsed": true
+      }
+    }
+  ],
+  "session_metrics": {
+    "turn_count": 5
+  },
+  "summary": {
+    "intent": "Assess monokl's status, then port the conventions from the callisto and caliper sibling repos into monokl (CI, justfile, lints, docs, toolchain). Later: ship the 0.8.0 release, bring tool and dependency versions current (Callisto 0.24, michi 0.12, Rust 1.101, MSRV 1.98, parsers, titon rename), and run a principal-level architecture evaluation.",
+    "outcome": "The sibling conventions were applied to monokl, which now builds with CI, deny/machete/typos config, ADRs and skills. Release 0.8.0 was published and verified after a macOS runner stall, the titon rename merged, and parallel agents were launched for michi 0.12, Callisto 0.24, Rust/MSRV/parsers, the macOS runner fix and the architecture evaluation, none of which had reported back yet.",
+    "learnings": {
+      "repo": [
+        "Neither callisto nor caliper uses a private registry, so they give no pattern for monokl's `orin-cargo` / io-errors sourcing. FileIoError was brought into monokl itself and recorded in ADR 0001.",
+        "Both siblings use thin CI jobs that each call a `just` recipe, with actions pinned to SHAs, `persist-credentials: false`, read-only permissions, and a 90% line-coverage gate. The justfile `ci` recipe is the single source of truth, and hooks call `just pre-commit` / `pre-push`.",
+        "monokl's `deny.toml` has `yanked = \"deny\"`, so a lockfile with yanked crates (serde, pin-project-lite) fails Audit on every PR until rebased onto main.",
+        "The hosted `macos-latest` runner pool had no capacity. Jobs sat about 15 min with zero steps and were cancelled with the annotation 'The job was not acquired by Runner of type hosted'. This broke the 0.8.0 release attempt 1 and the CI gate since Dec 2. The fix is `macos-15-intel`, which siblings and Callisto 0.24 use.",
+        "moon/proto were rebranded to titon: the old moonrepo plugin URL returns 404, schemas moved to titon.dev/schemas/v2, and binaries and config keys are unchanged.",
+        "oxc 0.159–0.164 and ra_ap_syntax up to 0.0.374 require Rust 1.98, and oxc 0.165.1 requires 1.99, so parser upgrades depend on raising the MSRV from 1.96.",
+        "On Rust 1.96 `std::process::ExitCode` is not `#[must_use]` but it is on 1.100, so `cli::run` needs `#[must_use = \"the exit code reports whether the command succeeded\"]`. The message form avoids clippy's `double_must_use` on 1.100.",
+        "`scripts/check-drift.sh` only reads `callisto@X.Y.Z` comments, so it loses version coverage once pins say `# v0.24.0`.",
+        "Callisto 0.23 removed `verification:` from the release workflow, so it must be regenerated with `callisto init --workflow`."
+      ],
+      "code": [
+        {
+          "path": "crates/monokl/src/cli.rs",
+          "line": 112,
+          "finding": "`cli::run` is public and returns ExitCode. It needs a reasoned `#[must_use]` to keep the unused-result diagnostic on the 1.96 MSRV."
+        },
+        {
+          "path": "crates/monokl/src/output/agent.rs",
+          "finding": "The new `Io` variant of MonoklError is mapped to a michi error code by wrapped `io::ErrorKind`, sharing the mapping with the `Walk` Io leaf (SPEC-010)."
+        }
+      ],
+      "workflow": [
+        "Per-attempt job data needs the per-attempt endpoint. The run-level jobs endpoint returns the latest attempt, which mixed attempt 2's data into the analysis of attempt 1.",
+        "A scripted multi-edit corrupted agent.rs because an empty slice replaced text between every character. Use exact-match edits with asserts, and restore from git on failure.",
+        "Subagent claims (lint, test, CI results) were relayed as unverified, and findings were tested directly. The ExitCode must_use claim was reproduced on 1.96 versus 1.100 before it was accepted.",
+        "Publishing to crates.io is irreversible, so the release re-run was held for user approval and a race between two queued Release runs was checked first.",
+        "Clippy had never run on monokl because it could not build, so enabling the sibling lint tables surfaced many pre-existing errors that needed a cleanup pass."
+      ]
+    },
+    "friction": [
+      "The monokl crate did not build at the start because of the unconfigured `orin-cargo` registry, so none of the tests could run.",
+      "macOS runner starvation stalled the 0.8.0 release and CI. My first explanation was an inference, which a later annotation lookup corrected.",
+      "I mixed attempt 1 and attempt 2 data until the user pointed it out.",
+      "The python edit script corrupted agent.rs and it had to be restored.",
+      "The sandbox blocked writes to the job directory, so the eval design lives in /tmp.",
+      "The new `let_underscore_drop` deny lint broke the test build at 5 sites, and the pedantic lints flagged existing code.",
+      "#131 was already merged when its agent started, so that agent did nothing.",
+      "The dependabot PRs #130 and #132 are red on Audit until rebased, and the Callisto bundle conflicts with #130 over the ci.yml pins."
+    ],
+    "open_items": [
+      "The model eval (about $2 expected, $8 cap) awaits user go-ahead and an Anthropic API key. The runner needs a real sandbox, and the prototype is only an offline fake.",
+      "Agents still running or unverified: michi 0.12 (#133), Callisto 0.24, Rust 1.101 with MSRV 1.98 then the parser upgrade to oxc 0.164 and ra_ap_syntax 0.0.374, the macOS runner fix, and the three architecture-evaluation agents (history, as-built, research).",
+      "#133 needs README lines 94 and 142 and `docs/architecture/query-and-ranking.md:101` updated, plus a test and changeset line for the token=/password: REDACTED",
+      "Rebase or `@dependabot rebase` #130 and #132. Merge order: macOS fix, #130, #132, #133, then the Callisto/titon bundle.",
+      "Decide whether to bump moon to 2.6.10, whether to add monokl to the Homebrew tap, and which check-drift comment style to use.",
+      "Add the titon env vars `MOON_PLUGINS_USE_URL_DIST` and `PROTO_PLUGINS_USE_URL_DIST` only if `just setup` fails.",
+      "Verify `just setup` against the retired plugins, the 0.24 release workflow end to end, and why Entire Gates fails.",
+      "Original items: SPEC-003 awaits human review, ACTIVE.md is stale, SPEC-011 (ContentHash) and tracks 7–22 are not started, and the michi bugs (`escape_value`, `toon::list`) need reporting upstream.",
+      "The architecture evaluation document must be synthesized once the research agents report.",
+      "Spec-ID citations in code (about 240) conflict with callisto's rule that code never cites them. The decision on this and on the toolchain pin was handled via a decision-log entry."
+    ]
+  }
+}
