@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01BG77tn159syvApEpESTGEe",
+  "agent_id": "aa39c3155c688476a",
+  "subagent_type": "general-purpose",
+  "task_description": "Rust 1.101, MSRV 1.98, parser upgrades",
+  "token_usage": {
+    "input_tokens": 188,
+    "cache_creation_tokens": 192041,
+    "cache_read_tokens": 11700750,
+    "output_tokens": 42613,
+    "api_call_count": 94
+  },
+  "started_at": "2026-12-30T13:57:35.919374-08:00",
+  "completed_at": "2026-12-30T14:34:30.601611-08:00"
+}

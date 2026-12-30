@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01LAoioSRPU9d2iwM7ASejhg",
+  "agent_id": "a6e449661bd616a02",
+  "subagent_type": "general-purpose",
+  "task_description": "Measured security review: reproduce abuse cases against the real binary",
+  "token_usage": {
+    "input_tokens": 162,
+    "cache_creation_tokens": 179200,
+    "cache_read_tokens": 10082492,
+    "output_tokens": 51870,
+    "api_call_count": 81
+  },
+  "started_at": "2026-12-30T14:13:04.589911-08:00",
+  "completed_at": "2026-12-30T15:50:52.998937-08:00"
+}

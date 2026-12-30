@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01BFV6vwGfpLacqhWnFK9Vh7",
+  "agent_id": "ac98bd79d67873052",
+  "subagent_type": "general-purpose",
+  "task_description": "Measured performance profile: where the time and memory go",
+  "token_usage": {
+    "input_tokens": 132,
+    "cache_creation_tokens": 180322,
+    "cache_read_tokens": 7895137,
+    "output_tokens": 61633,
+    "api_call_count": 66
+  },
+  "started_at": "2026-12-30T14:13:05.015216-08:00",
+  "completed_at": "2026-12-30T15:50:53.126952-08:00"
+}
