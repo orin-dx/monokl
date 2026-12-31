@@ -6,6 +6,7 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use camino::Utf8PathBuf;
@@ -106,11 +107,35 @@ fn parse_snippet_lines(text: &str) -> Result<usize, String> {
     }
 }
 
+/// How long past its `--timeout` a search may run before [`run_process`] ends it. The search checks its deadline only
+/// between files and between batches, so a parse, an ignore file being compiled or an open that does not return can
+/// hold it past the deadline, and only ending the process stops work inside a dependency.
+pub const HARD_STOP_GRACE: Duration = Duration::from_secs(5);
+
 /// Runs the command line with `args`, writing results to `out` and errors to `err`.
 ///
 /// Returns success when the command ran, even if it found nothing; failure for any error.
 #[must_use = "the exit code reports whether the command succeeded"]
 pub fn run<I, T>(args: I, out: &mut impl Write, err: &mut impl Write) -> ExitCode
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    run_with(args, out, err, false)
+}
+
+/// [`run`] for the `monokl` process: the arguments it was started with, on stdout and stderr.
+///
+/// A search still running [`HARD_STOP_GRACE`] after its `--timeout` ends the process: it prints a search with no rows and
+/// one `partial result` warning that says so, and exits 0 as an expired search does. Nothing is printed twice: whichever
+/// of the search and the stop comes first prints, and the other does not. If the thread that would stop it cannot start,
+/// the search runs without it.
+#[must_use = "the exit code reports whether the command succeeded"]
+pub fn run_process() -> ExitCode {
+    run_with(std::env::args_os(), &mut std::io::stdout(), &mut std::io::stderr(), true)
+}
+
+fn run_with<I, T>(args: I, out: &mut impl Write, err: &mut impl Write, hard_stop: bool) -> ExitCode
 where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
@@ -126,10 +151,20 @@ where
         }
     };
     match cli.command {
-        Command::Search(args) => match run_search(&args) {
-            Ok(text) => exit_code(writeln!(out, "{text}"), ExitCode::SUCCESS),
-            Err(text) => exit_code(writeln!(err, "{text}"), ExitCode::FAILURE),
-        },
+        Command::Search(args) => {
+            let watchdog = hard_stop.then(|| arm_hard_stop(&args)).flatten();
+            let result = run_search(&args);
+            if watchdog.is_some_and(|watchdog| !watchdog.claim()) {
+                // The watchdog is printing and ends the process.
+                loop {
+                    std::thread::park();
+                }
+            }
+            match result {
+                Ok(text) => exit_code(writeln!(out, "{text}"), ExitCode::SUCCESS),
+                Err(text) => exit_code(writeln!(err, "{text}"), ExitCode::FAILURE),
+            }
+        }
         Command::LanguageRules => exit_code(writeln!(out, "{}", language_rules_json()), ExitCode::SUCCESS),
     }
 }
@@ -211,6 +246,78 @@ fn run_search(args: &SearchArgs) -> Result<String, String> {
             ),
         });
     }
+    let (budget, view) = budget_and_view(args);
+    let total_before = ranked.len();
+    let row_texts = search_row_texts(&ranked, view.snippet_lines);
+    let response = apply_budget(ranked, total_before, &budget, &row_texts, diagnostics);
+    Ok(render_search(&response, &view))
+}
+
+/// Starts the watchdog that ends a search [`HARD_STOP_GRACE`] after its timeout, or none when it has no timeout.
+fn arm_hard_stop(args: &SearchArgs) -> Option<Watchdog> {
+    let timeout = timeout(args)?;
+    let after = timeout.checked_add(HARD_STOP_GRACE)?;
+    let message = hard_stop_message(timeout);
+    let text = render_diagnostics_only(args, vec![Diagnostic { kind: DiagnosticKind::Warning, path: None, message }]);
+    Watchdog::arm(after, text, std::io::stdout(), || std::process::exit(0))
+}
+
+/// The warning of a search that [`arm_hard_stop`]'s watchdog stopped.
+fn hard_stop_message(timeout: Duration) -> String {
+    format!(
+        "partial result: {} s timeout expired and the search was still running {} s later, so it was stopped and none \
+         of what it found is shown; a file it was reading or parsing did not return",
+        timeout.as_secs_f64(),
+        HARD_STOP_GRACE.as_secs()
+    )
+}
+
+/// A search's output with no rows, only `diagnostics`.
+fn render_diagnostics_only(args: &SearchArgs, diagnostics: Vec<Diagnostic>) -> String {
+    let (budget, view) = budget_and_view(args);
+    render_search(&apply_budget(Vec::new(), 0, &budget, &[], diagnostics), &view)
+}
+
+/// Decides who prints a search's output: the search when it finishes, or a thread that prints something else and ends
+/// the process when it does not finish in time.
+struct Watchdog {
+    claimed: Arc<AtomicBool>,
+}
+
+impl Watchdog {
+    /// Starts a thread that, `after` this long, writes `text` to `out` and calls `exit`, unless [`Watchdog::claim`] came
+    /// first. `None` when the thread cannot start.
+    fn arm(
+        after: Duration,
+        text: String,
+        mut out: impl Write + Send + 'static,
+        exit: impl FnOnce() + Send + 'static,
+    ) -> Option<Self> {
+        let claimed = Arc::new(AtomicBool::new(false));
+        let theirs = Arc::clone(&claimed);
+        let fire = move || {
+            std::thread::sleep(after);
+            if !theirs.swap(true, Ordering::AcqRel) {
+                let _written = writeln!(out, "{text}").and_then(|()| out.flush());
+                exit();
+            }
+        };
+        std::thread::Builder::new().name("monokl-hard-stop".to_owned()).spawn(fire).ok()?;
+        Some(Self { claimed })
+    }
+
+    /// Takes the output for the search: `false` when the watchdog already has it.
+    fn claim(&self) -> bool {
+        !self.claimed.swap(true, Ordering::AcqRel)
+    }
+}
+
+/// The deadline `--timeout` asks for; `0` asks for none.
+fn timeout(args: &SearchArgs) -> Option<Duration> {
+    (args.timeout > 0.0).then(|| Duration::from_secs_f64(args.timeout))
+}
+
+fn budget_and_view(args: &SearchArgs) -> (Budget, SearchView) {
     let budget = Budget {
         max_results: args.max_results,
         max_tokens: args.max_tokens,
@@ -219,15 +326,7 @@ fn run_search(args: &SearchArgs) -> Result<String, String> {
     };
     let view =
         SearchView { snippet_lines: args.snippet_lines, max_results: args.max_results, min_score: args.min_score };
-    let total_before = ranked.len();
-    let row_texts = search_row_texts(&ranked, view.snippet_lines);
-    let response = apply_budget(ranked, total_before, &budget, &row_texts, diagnostics);
-    Ok(render_search(&response, &view))
-}
-
-/// The deadline `--timeout` asks for; `0` asks for none.
-fn timeout(args: &SearchArgs) -> Option<Duration> {
-    (args.timeout > 0.0).then(|| Duration::from_secs_f64(args.timeout))
+    (budget, view)
 }
 
 fn relativize(path: &mut Utf8PathBuf, base: &Utf8PathBuf) {
@@ -248,6 +347,70 @@ mod tests {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let code = run(std::iter::once("monokl").chain(args.iter().copied()), &mut out, &mut err);
         (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+    }
+
+    /// A writer the test can read after the watchdog thread wrote to it.
+    #[derive(Clone, Default)]
+    struct Shared(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl Write for Shared {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Shared {
+        fn text(&self) -> String {
+            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+        }
+    }
+
+    fn armed(after: Duration) -> (Watchdog, Shared, std::sync::mpsc::Receiver<()>) {
+        let (out, (exited, exits)) = (Shared::default(), std::sync::mpsc::channel());
+        let watchdog = Watchdog::arm(after, "stopped".to_owned(), out.clone(), move || exited.send(()).unwrap());
+        (watchdog.unwrap(), out, exits)
+    }
+
+    #[test]
+    fn a_search_that_does_not_claim_its_output_in_time_is_stopped_with_the_watchdog_text() {
+        let (watchdog, out, exits) = armed(Duration::from_millis(10));
+        assert_eq!(exits.recv_timeout(Duration::from_secs(10)), Ok(()));
+        assert_eq!(out.text(), "stopped\n");
+        assert!(!watchdog.claim(), "the search must not print after the watchdog did");
+    }
+
+    #[test]
+    fn a_search_that_claims_its_output_first_is_never_stopped() {
+        let (watchdog, out, exits) = armed(Duration::from_millis(50));
+        assert!(watchdog.claim());
+        // The thread drops `exit` without calling it once it finds the output claimed.
+        assert_eq!(exits.recv_timeout(Duration::from_secs(10)), Err(std::sync::mpsc::RecvTimeoutError::Disconnected));
+        assert_eq!(out.text(), "");
+    }
+
+    #[test]
+    fn the_hard_stop_prints_an_empty_search_marked_as_a_partial_result() {
+        let search = Cli::try_parse_from(["monokl", "search", "alpha", "--timeout", "0.5"]).unwrap().command;
+        let args = match search {
+            Command::Search(args) => Some(args),
+            Command::LanguageRules => None,
+        }
+        .unwrap();
+        let message = hard_stop_message(Duration::from_millis(500));
+        let text =
+            render_diagnostics_only(&args, vec![Diagnostic { kind: DiagnosticKind::Warning, path: None, message }]);
+        assert_eq!(
+            text,
+            "search: []\nhelp[2]: \"partial result: 0.5 s timeout expired and the search was still running 5 s later, so it \
+             was stopped and none of what it found is shown; a file it was reading or parsing did not return\",\"only \
+             declarations and the members of their classes, objects, impls and traits are searched; for text in tests, \
+             calls or config try rg\""
+        );
     }
 
     #[test]
