@@ -185,24 +185,36 @@ fn search_row(block: &crate::types::RankedBlock, top_score: f64, snippet_lines: 
 const SEARCH_FIELDS: [&str; 8] =
     ["file", "lineStart", "lineEnd", "nodeKind", "parent", "symbolSignature", "snippet", "relevance"];
 
+/// The most rows one search table can print: michi refuses a table of more than [`michi::toon::MAX_CELLS`] cells and
+/// renders a validation error in its place.
+pub const MAX_ROWS: usize = michi::toon::MAX_CELLS / SEARCH_FIELDS.len();
+
 /// The line `monokl search` prints for each of `blocks`, indentation included and the newline left out.
 ///
 /// `blocks` is the whole ranking, best first, so its first row is the top that each `relevance` cell is measured
 /// against. The search budget measures these lines, so a cap counts what the reader receives. Rendering them in one
-/// table keeps michi's cell quoting and truncation as the only definition of a row.
+/// table keeps michi's cell quoting and truncation as the only definition of a row. The ranking can hold more rows than
+/// one table may ([`MAX_ROWS`]), so they are rendered [`MAX_ROWS`] at a time; a row's text depends only on its block and
+/// the top score, so the split does not change it.
 pub fn search_row_texts(blocks: &[RankedBlock], snippet_lines: usize) -> Vec<String> {
     let top_score = blocks.first().map_or(0.0, |top| top.final_score);
-    let rows: Vec<Vec<Value>> =
-        blocks.iter().map(|block| search_row(block, top_score, snippet_lines).to_vec()).collect();
-    let rendered =
-        michi::AgentResponse::new("search").items(rows, SEARCH_FIELDS.as_slice()).render(michi::OutputFormat::Text);
-    // Rows are the indented lines under the header. michi prints blocks that are not rows (`truncated[N]{..}:` for a
-    // cut cell, `totalCount`) at column 0 after them, and those must not count as rows.
-    rendered.lines().skip(1).take_while(|line| line.starts_with(' ')).map(str::to_owned).collect()
+    let mut texts = Vec::with_capacity(blocks.len());
+    for chunk in blocks.chunks(MAX_ROWS) {
+        let rows: Vec<Vec<Value>> =
+            chunk.iter().map(|block| search_row(block, top_score, snippet_lines).to_vec()).collect();
+        let rendered =
+            michi::AgentResponse::new("search").items(rows, SEARCH_FIELDS.as_slice()).render(michi::OutputFormat::Text);
+        // Rows are the indented lines under the header. michi prints blocks that are not rows (`truncated[N]{..}:` for
+        // a cut cell, `totalCount`) at column 0 after them, and those must not count as rows.
+        texts.extend(rendered.lines().skip(1).take_while(|line| line.starts_with(' ')).map(str::to_owned));
+    }
+    texts
 }
 
 /// Renders a search response as a TOON table of its rows, followed by the truncation count and hints. Each row's
 /// `relevance` is a percent of [`SearchResponse::top_score`], so a later page still measures against the first row.
+/// michi prints a validation error instead of a table of more than [`MAX_ROWS`] rows, so the CLI clamps
+/// `--max-results` to it.
 pub fn render_search(response: &SearchResponse, view: &SearchView) -> String {
     let rows: Vec<Vec<Value>> = response
         .results
@@ -862,6 +874,26 @@ mod projection_tests {
             ranked[index].block.symbol_signature = Some("x".repeat(len));
         }
         ranked
+    }
+
+    #[test]
+    fn row_texts_hold_one_line_per_block_past_the_cells_one_michi_table_holds() {
+        let mut scores = vec![0.5; MAX_ROWS + 1];
+        scores[0] = 1.0;
+        let ranked = scored_blocks(&scores);
+        let texts = search_row_texts(&ranked, DEFAULT_SNIPPET_LINES);
+        assert_eq!(texts.len(), MAX_ROWS + 1);
+        assert_eq!(texts[0], "  src/f1.rs,1,2,function,null,null,null,100");
+        assert_eq!(
+            texts[MAX_ROWS],
+            format!("  src/f{}.rs,{},{},function,null,null,null,50", MAX_ROWS + 1, MAX_ROWS + 1, MAX_ROWS + 2)
+        );
+    }
+
+    #[test]
+    fn max_rows_is_the_most_rows_one_michi_table_of_search_columns_holds() {
+        assert_eq!(MAX_ROWS, 125_000);
+        assert_eq!(MAX_ROWS * SEARCH_FIELDS.len(), michi::toon::MAX_CELLS);
     }
 
     #[test]

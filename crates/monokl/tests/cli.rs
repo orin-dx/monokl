@@ -2,6 +2,7 @@
 #![cfg(feature = "cli")]
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "a failing assertion should panic in a test")]
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -1063,4 +1064,53 @@ fn following_the_hint_walks_the_rows_that_pass_the_cut_and_never_reaches_an_empt
     let (seen, pages) =
         walk(&["--min-score", "0"], "showing 5 of 32; next: --offset 5, or refine", "showing 2 of 32; refine");
     assert_eq!((seen, pages), (all, 7));
+}
+
+/// Two files whose matching declarations add up to more rows than one michi table holds (125,000) printed no rows at
+/// all, though each language alone printed its page.
+#[test]
+fn a_ranking_longer_than_one_table_holds_still_prints_its_first_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let n = 62_600;
+    let (mut ts, mut rs) = (String::new(), String::new());
+    for i in 0..n {
+        writeln!(ts, "export function needleFn{i}(){{}}").unwrap();
+        writeln!(rs, "pub fn needle_{i}() {{ needle_{i}(); }}").unwrap();
+    }
+    std::fs::write(dir.path().join("m.ts"), ts).unwrap();
+    std::fs::write(dir.path().join("l.rs"), rs).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_monokl"))
+        .args(["search", "needle", "--snippet-lines", "0", "--max-results", "2"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "search[2]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevance}:\n  \
+         l.rs,1,1,function,null,pub fn needle_0(),null,100\n  \
+         l.rs,2,2,function,null,pub fn needle_1(),null,100\n\
+         totalCount: 125200\n\
+         help[1]: \"showing 2 of 125200; next: --offset 2, or refine with +term/-term\"\n"
+    );
+
+    // A page larger than one table holds ends at 125,000 rows and names the offset of the next one.
+    let output = Command::new(env!("CARGO_BIN_EXE_monokl"))
+        .args(["search", "needle", "--snippet-lines", "0", "--min-score", "0", "--max-tokens", "1000000000"])
+        .args(["--max-results", "1000000"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let text = stdout(&output);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 125_003);
+    assert_eq!(lines[0], "search[125000]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevance}:");
+    assert_eq!(
+        lines[125_001..],
+        [
+            "totalCount: 125200",
+            "help[1]: \"showing 125000 of 125200; next: --offset 125000, or refine with +term/-term\""
+        ]
+    );
 }

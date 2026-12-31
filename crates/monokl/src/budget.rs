@@ -12,7 +12,7 @@
 //!    reader sees and not the size of the code blocks behind the rows.
 use michi::TruncationOutcome;
 
-use crate::types::{Diagnostic, RankedBlock, SearchResponse};
+use crate::types::{Diagnostic, DiagnosticKind, RankedBlock, SearchResponse};
 
 /// The rows the relevance cut always keeps, when that many exist.
 pub const MIN_ROWS: usize = 8;
@@ -87,7 +87,7 @@ fn relevant_rows(ranked: &[RankedBlock], min_score: f64) -> usize {
 /// larger than the whole token budget leaves no results. The offset skips rows of the relevant prefix before either cap
 /// counts, so the caps bound the page, and the relevance cut does not move with it. `total_before` is the count the caller had before any cut,
 /// which may exceed `ranked.len()` when an earlier stage already dropped candidates; the response is truncated whenever
-/// fewer blocks are kept than that, which includes every page after the first. `diagnostics` pass through untouched.
+/// fewer blocks are kept than that, which includes every page after the first. `diagnostics` pass through, followed by a warning that counts the blocks left out because `row_texts` ran out before `ranked` did.
 ///
 /// # Examples
 ///
@@ -108,7 +108,21 @@ pub fn apply_budget(
 ) -> SearchResponse {
     let mut kept = Vec::new();
     let mut total_tokens = 0usize;
-    debug_assert_eq!(ranked.len(), row_texts.len(), "each block needs its printed row");
+    let mut diagnostics = diagnostics;
+    // A row with no printed text cannot be measured against the token cap, so it is not kept; saying so keeps the
+    // response from reading as a plain cut.
+    let unmeasured = ranked.len().saturating_sub(row_texts.len());
+    if unmeasured > 0 {
+        diagnostics.push(Diagnostic {
+            kind: DiagnosticKind::Warning,
+            path: None,
+            message: format!(
+                "{unmeasured} ranked {} no printed text to measure and {} left out",
+                if unmeasured == 1 { "row had" } else { "rows had" },
+                if unmeasured == 1 { "was" } else { "were" }
+            ),
+        });
+    }
     let top_score = ranked.first().map_or(0.0, |top| top.final_score);
     let relevant = relevant_rows(&ranked, budget.min_score);
     let blocks_cut_by_relevance = ranked.len() - relevant;
@@ -140,7 +154,7 @@ mod tests {
     use camino::Utf8PathBuf;
 
     use super::*;
-    use crate::types::{CodeBlock, DiagnosticKind, SymbolKind};
+    use crate::types::{CodeBlock, SymbolKind};
 
     fn block(code: &str, rank: usize) -> RankedBlock {
         RankedBlock {
@@ -304,6 +318,20 @@ mod tests {
         let response = apply_budget(ranked, 10, &budget, &texts, Vec::new());
         assert_eq!(ranks(&response), [1, 2]);
         assert_eq!((response.blocks_cut_by_relevance, response.total_blocks_before_truncation), (1, 10));
+    }
+
+    #[test]
+    fn rows_without_a_printed_text_are_left_out_and_counted_in_a_diagnostic() {
+        let texts = vec!["a".to_owned()];
+        let response = apply_budget(blocks("a", 3), 3, &caps(20, 1000), &texts, Vec::new());
+        assert_eq!(ranks(&response), [1]);
+        assert!(response.truncated);
+        let diagnostics: Vec<_> =
+            response.diagnostics.iter().map(|d| (d.kind, d.path.clone(), d.message.as_str())).collect();
+        assert_eq!(
+            diagnostics,
+            [(DiagnosticKind::Warning, None, "2 ranked rows had no printed text to measure and were left out")]
+        );
     }
 
     #[test]
