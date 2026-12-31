@@ -18,7 +18,7 @@ use ignore::gitignore::Gitignore;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
-use crate::analysis::lang::is_test_path;
+use crate::analysis::lang::{is_test_dir, is_test_path};
 use crate::error::{MonoklError, Result};
 use crate::types::LineHit;
 
@@ -64,7 +64,8 @@ pub const MAX_LINE_BYTES: usize = 4096;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TextSearchOptions {
     /// Searches test files too. When false, a file is skipped if [`is_test_path`] says its path below the root is a
-    /// test file's. Matching is case-sensitive.
+    /// test file's, and a test directory is not entered, so nothing in it is read, listed or reported as unreadable.
+    /// Matching is case-sensitive.
     pub allow_tests: bool,
     /// Skips hidden files and what `.gitignore` and `.ignore` files inside the root exclude, with or without a `.git`
     /// directory. When the root lies inside a git repository (the nearest ancestor with a `.git` entry), the
@@ -185,7 +186,7 @@ pub fn search_files(root: &Utf8Path, patterns: &[&str], opts: &TextSearchOptions
 /// A file `wanted` rejects is never opened, counted in [`files_total`](TextSearchResult::files_total) or the ceiling,
 /// or listed in [`unreadable`](TextSearchResult::unreadable). `wanted` sees the path joined to `root`; for a path that
 /// is not UTF-8 it sees the path with each invalid byte sequence replaced by U+FFFD, so a rejected file is not counted
-/// in [`non_utf8_paths`](TextSearchResult::non_utf8_paths) either. Directories are always walked. Errors are those of
+/// in [`non_utf8_paths`](TextSearchResult::non_utf8_paths) either. `wanted` never stops a directory being walked. Errors are those of
 /// [`search_files`].
 ///
 /// # Examples
@@ -332,12 +333,19 @@ pub(crate) fn search_in_batches_with(
         .git_exclude(false)
         .require_git(false)
         .sort_by_file_name(std::cmp::Ord::cmp);
-    if let Some(parents) = parents {
+    // `filter_entry` keeps one filter, so the parent ignore rules and the test directories share it. A test directory
+    // is not entered when tests are skipped: every file under it is a test path, so listing it only costs the walk.
+    let skip_tests = !opts.allow_tests;
+    if parents.is_some() || skip_tests {
         let root = root.to_owned();
         builder.filter_entry(move |entry| {
             let Some(path) = Utf8Path::from_path(entry.path()) else { return true };
             let Ok(relative) = path.strip_prefix(&root) else { return true };
-            !parents.excludes(relative, entry.file_type().is_some_and(|file_type| file_type.is_dir()))
+            let is_dir = entry.file_type().is_some_and(|file_type| file_type.is_dir());
+            if skip_tests && is_dir && is_test_dir(relative) {
+                return false;
+            }
+            !parents.as_ref().is_some_and(|parents| parents.excludes(relative, is_dir))
         });
     }
     let walk = builder.build();
@@ -1911,6 +1919,115 @@ mod tests {
         assert_eq!(hit_files(&root, &result), expected);
     }
 
+    /// Every path here is under a directory the walk may prune or looks like one without being one.
+    const PRUNE_TREE: &[(&str, &[u8])] = &[
+        ("src/a.ts", b"alpha\n"),
+        ("src/test_utils/helpers.ts", b"alpha\n"),
+        ("src/testing/b.ts", b"alpha\n"),
+        ("src/specs/c.ts", b"alpha\n"),
+        ("src/Test/d.ts", b"alpha\n"),
+        ("test.ts", b"alpha\n"),
+        ("lib/test", b"alpha\n"),
+        ("lib/tests", b"alpha\n"),
+        ("test/e.ts", b"alpha\n"),
+        ("test/deep/er/f.ts", b"alpha\n"),
+        ("src/tests/g.ts", b"alpha\n"),
+        ("src/__tests__/h.ts", b"alpha\n"),
+        ("src/__tests__/test_utils/i.ts", b"alpha\n"),
+        ("spec/j.js", b"alpha\n"),
+        ("a/b/c/spec/k.rs", b"alpha\n"),
+        ("crates/x/src/lib.rs", b"alpha\n"),
+        ("crates/x/src/tests.rs", b"alpha\n"),
+        ("crates/x/src/cart_tests.rs", b"alpha\n"),
+        ("crates/x/tests/it.rs", b"alpha\n"),
+        ("crates/x/tests/common/mod.rs", b"alpha\n"),
+        ("pkg.test.ts/inside.ts", b"alpha\n"),
+        ("pkg.spec/inside.ts", b"alpha\n"),
+        ("src/a.test.ts", b"alpha\n"),
+    ];
+
+    /// The files a search with tests allowed finds that are not test paths: what skipping tests must find.
+    fn found_without_test_paths(root: &Utf8Path) -> Vec<String> {
+        let opts = TextSearchOptions { allow_tests: true, ..TextSearchOptions::default() };
+        let all = search_files(root, &["alpha"], &opts).unwrap();
+        hit_files(root, &all).into_iter().filter(|relative| !is_test_path(Utf8Path::new(relative))).collect()
+    }
+
+    #[test]
+    fn skipping_tests_finds_the_files_that_are_not_test_paths_in_a_tree_of_test_like_names() {
+        let (_dir, root) = tree(PRUNE_TREE);
+        let skipped = search_files(&root, &["alpha"], &TextSearchOptions::default()).unwrap();
+        let expected = found_without_test_paths(&root);
+        assert_eq!(hit_files(&root, &skipped), expected);
+        assert_eq!(
+            expected,
+            [
+                "crates/x/src/lib.rs",
+                "lib/test",
+                "lib/tests",
+                "pkg.spec/inside.ts",
+                "pkg.test.ts/inside.ts",
+                "src/Test/d.ts",
+                "src/a.ts",
+                "src/specs/c.ts",
+                "src/test_utils/helpers.ts",
+                "src/testing/b.ts",
+                "test.ts",
+            ]
+        );
+    }
+
+    proptest! {
+        /// Whatever the tree, skipping tests finds what allowing them finds less the test paths. The names are the
+        /// ones that decide a path: test directory names, names that only look like them, and test file names.
+        #[test]
+        fn skipping_tests_finds_what_allowing_them_finds_less_the_test_paths(
+            files in prop::collection::btree_set(
+                prop::collection::vec(
+                    prop::sample::select(vec![
+                        "src", "test", "tests", "spec", "__tests__", "test_utils", "testing", "specs", "Test", "a",
+                        "x.ts", "test.ts", "x.test.ts", "x.spec.js", "x.rs", "tests.rs", "x_tests.rs", "x.d.ts",
+                    ]),
+                    1..5,
+                ),
+                0..14,
+            ),
+        ) {
+            let dir = TempDir::new().unwrap();
+            let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+            for parts in &files {
+                let path = root.join(parts.join("/"));
+                // A name can be a file in one path and a directory in another; the first one written wins.
+                if fs::create_dir_all(path.parent().unwrap()).is_ok() {
+                    drop(fs::write(&path, b"alpha\n"));
+                }
+            }
+            let skipped = search_files(&root, &["alpha"], &TextSearchOptions::default()).unwrap();
+            prop_assert_eq!(hit_files(&root, &skipped), found_without_test_paths(&root));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_test_directory_is_not_listed_unless_tests_are_allowed() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (_dir, root) = tree(&[("a.ts", b"alpha\n"), ("src/tests/locked/b.ts", b"alpha\n")]);
+        let locked = root.join("src/tests/locked");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let listable = fs::read_dir(&locked).is_ok();
+        let skipped = search_files(&root, &["alpha"], &TextSearchOptions::default());
+        let allowed =
+            search_files(&root, &["alpha"], &TextSearchOptions { allow_tests: true, ..TextSearchOptions::default() });
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        if listable {
+            // Running as root: permissions cannot make the directory unreadable.
+            return;
+        }
+        assert_eq!(skipped.unwrap().unreadable, Vec::<Utf8PathBuf>::new());
+        assert_eq!(allowed.unwrap().unreadable, vec![locked]);
+    }
+
     #[rstest]
     #[case::test("test")]
     #[case::tests("tests")]
@@ -2347,31 +2464,6 @@ mod tests {
             TextSearchResult {
                 hits: hits(&root, &[("a.ts", vec![hit(1, "alpha")])]),
                 files_total: 1,
-                ..TextSearchResult::default()
-            }
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_test_directory_that_cannot_be_listed_is_still_unreadable() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let (_dir, root) = tree(&[("a.ts", b"alpha\n"), ("test/b.ts", b"alpha\n")]);
-        fs::set_permissions(root.join("test"), fs::Permissions::from_mode(0o000)).unwrap();
-        let listable = fs::read_dir(root.join("test")).is_ok();
-        let outcome = search_files(&root, &["alpha"], &TextSearchOptions::default());
-        fs::set_permissions(root.join("test"), fs::Permissions::from_mode(0o755)).unwrap();
-        if listable {
-            // Running as root: permissions cannot make the directory unreadable.
-            return;
-        }
-        assert_eq!(
-            outcome.unwrap(),
-            TextSearchResult {
-                hits: hits(&root, &[("a.ts", vec![hit(1, "alpha")])]),
-                files_total: 1,
-                unreadable: vec![root.join("test")],
                 ..TextSearchResult::default()
             }
         );

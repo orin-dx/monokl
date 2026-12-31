@@ -713,3 +713,12 @@ Two changes, each with its own reason, shipped together because the second remov
   Over the 222 queries, tokens fall from 118,601 to 107,918 in total (9.0%), the median from 448.5 to 405.5 (9.6%) and the p90 from 1,120 to 1,033 (7.8%). Bytes fall less: 385,471 to 367,483 in total (4.7%), the median 1,460.5 to 1,392, the p90 3,623 to 3,434. The digits of a 6-decimal float tokenize badly, so bytes understate the saving, as the study found.
 - **Harness** (`just rg-compare`): every set equals main's (identifiers 59/59, questions 17/18, members 15/16, Rust fd 22/24, held-out 32/33 and 22/22, held-out Rust 35/36, react-hook-form 14/14), and `scripts/agent-cost.py` answerable in one turn is 206 of 222, as before.
 - **Left open.** A reader that wants the raw score has no way to get it. Whether a model uses `relevance` is not measured; the study counted tokens, not behavior.
+
+## 53. A search that skips tests does not walk test directories (2026-12-31)
+
+Trail 362.
+
+- **Change.** When tests are skipped, the walk does not enter a directory whose path below the root has a `test`, `tests`, `__tests__` or `spec` component. `is_test_path` is built on the same `is_test_dir`, so every file under such a directory is one `is_test_path` already skipped; the searched file set is unchanged.
+- **Diagnostics.** Nothing in a skipped test directory is listed, so a directory below it that cannot be listed, an ignore file in it that cannot be parsed, or a non-UTF-8 file name in it is no longer reported in `unreadable`, `walk_errors_without_path` or `non_utf8_paths`. That matches test files, which were never opened and so never reported. `--tests` reports them as before. This replaces §18's "Walk errors" rule for test directories when tests are skipped.
+- **Measured** (retired instructions, min of 5 interleaved runs, load 53 to 70): TypeScript v5.9.3 `createProgram` 4,100 to 1,220 M (-70%), no-match 4,051 to 825 M (-80%), `resolve module name` -30%, `return` -33%. zod, stress `bigline`, `biggen` and `many` have no test directories to skip and do not change beyond noise.
+- **Checked.** A differential test walks the fixtures, the crate source, every `target/rg-compare` and `target/bench` repository and a property-generated tree of test-like names with tests skipped, and compares the files found with the files found with tests allowed less `is_test_path`, with and without ignore files. Output of 261 harness queries plus `regex:\w+` per repository, at default flags, `--tests` and `--no-ignore`, is byte-identical to main (783 runs).
