@@ -741,7 +741,16 @@ Two changes, each with its own reason, shipped together because the second remov
 - **Rejected.** *Drop the characters.* Hides that the file held them. *Escape all of general category Cf.* Includes U+00AD and the Arabic number signs, which are visible. *Escape every non-ASCII character.* Breaks CJK identifiers and strings.
 - **Harness.** No harness query holds a flagged character, so the output of the 222 queries is byte-identical.
 
-## 55. Row texts are rendered 125,000 at a time, and a page holds at most 125,000 rows (2026-12-31)
+## 55. A search that skips tests does not walk test directories (2026-12-31)
+
+Trail 362.
+
+- **Change.** When tests are skipped, the walk does not enter a directory whose path below the root has a `test`, `tests`, `__tests__` or `spec` component. `is_test_path` is built on the same `is_test_dir`, so every file under such a directory is one `is_test_path` already skipped; the searched file set is unchanged.
+- **Diagnostics.** Nothing in a skipped test directory is listed, so a directory below it that cannot be listed, an ignore file in it that cannot be parsed, or a non-UTF-8 file name in it is no longer reported in `unreadable`, `walk_errors_without_path` or `non_utf8_paths`. That matches test files, which were never opened and so never reported. `--tests` reports them as before. This replaces §18's "Walk errors" rule for test directories when tests are skipped.
+- **Measured** (retired instructions, min of 5 interleaved runs, load 53 to 70): TypeScript v5.9.3 `createProgram` 4,100 to 1,220 M (-70%), no-match 4,051 to 825 M (-80%), `resolve module name` -30%, `return` -33%. zod, stress `bigline`, `biggen` and `many` have no test directories to skip and do not change beyond noise.
+- **Checked.** A differential test walks the fixtures, the crate source, every `target/rg-compare` and `target/bench` repository and a property-generated tree of test-like names with tests skipped, and compares the files found with the files found with tests allowed less `is_test_path`, with and without ignore files. Output of 261 harness queries plus `regex:\w+` per repository, at default flags, `--tests` and `--no-ignore`, is byte-identical to main (783 runs).
+
+## 58. Row texts are rendered 125,000 at a time, and a page holds at most 125,000 rows (2026-12-31)
 
 - **Bug.** `monokl search` printed `search: []` with `totalCount` set whenever the ranking held more than 125,000 blocks (two files of 100,000 declarations each, or one file of 126,000). The budget measures each row by the text `search_row_texts` renders, and that function rendered the whole ranking as one michi table. michi refuses a table of more than `michi::toon::MAX_CELLS` (1,000,000) cells and prints a `toon_validation_failed` block instead, which has no indented row lines, so the function returned no texts. `apply_budget` zipped the ranking with the empty list and kept nothing. Its length check was a `debug_assert_eq!`, so a debug build panicked and a release build printed nothing. One language alone worked only because each stayed under 125,000 blocks.
 - **Fix.** `search_row_texts` renders the ranking in chunks of `MAX_ROWS` (`MAX_CELLS` / 8 columns = 125,000). A row's text depends only on its block and the top score, so the split does not change it; the 222 harness queries print byte-identical output.
