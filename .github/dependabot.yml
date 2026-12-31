@@ -10,6 +10,10 @@ updates:
     cooldown:
       default-days: 7
     open-pull-requests-limit: 3
+    # The callisto actions move with the Callisto release in `.prototools`, to that release's tag commit; `just check-drift`
+    # fails when they disagree.
+    ignore:
+      - dependency-name: "orin-dx/callisto*"
     groups:
       routine-actions:
         applies-to: version-updates
