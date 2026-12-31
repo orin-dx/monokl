@@ -1,4 +1,4 @@
-use crate::tokens::tokenize_source;
+use crate::tokens::tokenize_into;
 use crate::types::CodeBlock;
 
 /// Returns the BM25 document tokens of a block: its code's tokens followed by its signature's, if it has one.
@@ -28,9 +28,10 @@ use crate::types::CodeBlock;
 /// assert_eq!(tokenize_block(&block), ["user", "name", "user", "name"]);
 /// ```
 pub fn tokenize_block(block: &CodeBlock) -> Vec<String> {
-    let mut tokens = tokenize_source(&block.code);
+    let mut tokens = Vec::new();
+    tokenize_into(&mut tokens, &block.code);
     if let Some(signature) = &block.symbol_signature {
-        tokens.extend(tokenize_source(signature));
+        tokenize_into(&mut tokens, signature);
     }
     tokens
 }
