@@ -39,7 +39,7 @@ pub(super) const MAX_NESTING_LEVELS: usize = 16_384;
 /// The most bytes a file may make the parser read again by trying a `(` as an arrow function's parameters (see
 /// [`nesting::check_bounded`]). Each costs about 32 bytes of memory that stays until the parse ends and 30 ns, so this
 /// is 32 MiB and 30 ms. The most measured over the 4,747 TypeScript and JavaScript files of the harness repositories is
-/// 2,122; a `(a=(a=...` nest 1,000 levels deep is 2 million.
+/// 85,198; a `(a=(a=...` nest 1,000 levels deep is 2 million.
 pub(super) const MAX_SPECULATIVE_WORK: usize = 1 << 20;
 
 /// Everything extracted from one file, before it is wrapped in a `FileAnalysis`.

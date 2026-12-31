@@ -33,7 +33,7 @@ Every stage states its bound in its doc comment. Work and memory are bounded by 
 
 ## Consequences
 
-Rule 1 is done. Every parse runs on one 256 MiB stack, and a file whose nesting could pass it is rejected by a linear scan before it is parsed (`TooDeep`). Depth bounds the stack but not the work: the TypeScript parser reads a `(` that may be arrow parameters twice, so nested defaults (`(a=(a=...`) cost time and memory quadratic in their depth, 750 MiB at 4,000 levels. The same scan sums what such parentheses make the parser read again and rejects a file over 1 MiB of it (`TooCostly`); the most in the harness repositories is 2 KB. Size is capped by measured parse time and memory (4 MiB), not by the stack.
+Rule 1 is done. Every parse runs on one 256 MiB stack, and a file whose nesting could pass it is rejected by a linear scan before it is parsed (`TooDeep`). Depth bounds the stack but not the work: the TypeScript parser reads a `(` that may be arrow parameters twice, so nested defaults (`(a=(a=...`) cost time and memory quadratic in their depth, 750 MiB at 4,000 levels. The same scan sums what such parentheses make the parser read again and rejects a file over 1 MiB of it (`TooCostly`); the most in the harness repositories is 85 KB. Size is capped by measured parse time and memory (4 MiB), not by the stack.
 
 Rules 2 to 4 are done:
 

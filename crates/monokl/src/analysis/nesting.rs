@@ -471,12 +471,12 @@ impl<'s> Scan<'s> {
         self.i += 1;
     }
 
-    /// A statement boundary cannot be inside a parameter list, so the `(` the innermost frame links to is not one: the
-    /// parser's reading of it as one fails here at the latest, which is what it pays for, and no later `=` counts.
+    /// A statement boundary directly inside a `(` means it is no parameter list: the parser's reading of it as one fails
+    /// here at the latest, which is what it pays for, and no later `=` counts. A boundary inside a `{` or `[` within it
+    /// ends nothing, because an object type (`{ x: number; }`) or a method in an object default can hold one.
     fn end_speculation(&mut self) {
         let at = self.i;
-        let arrow = self.frames.last().and_then(|frame| frame.arrow);
-        if let Some(frame) = arrow.and_then(|index| self.frames.get_mut(index)) {
+        if let Some(frame) = self.frames.last_mut().filter(|frame| frame.kind == b'(' && frame.arrow.is_some()) {
             if frame.speculation == Speculation::Defaults {
                 self.work = self.work.saturating_add(at - frame.pos);
             }

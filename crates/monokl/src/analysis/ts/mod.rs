@@ -1137,6 +1137,8 @@ export namespace N {}
     #[case::javascript("a.js", "(a=", ")")]
     #[case::tsx("a.tsx", "(a=", ")")]
     #[case::unclosed("a.ts", "(a=", "")]
+    #[case::object_type_annotations("a.ts", "(a:{x:number;}=", ")")]
+    #[case::getters_in_object_defaults("a.ts", "(a={get\nx(){return ", "}})")]
     fn nested_arrow_function_defaults_are_degraded_without_being_parsed(
         #[case] path: &str,
         #[case] open: &str,

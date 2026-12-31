@@ -115,6 +115,8 @@ fn work(source: &str, jsx: bool) -> usize {
 #[case::an_unclosed_parenthesis_pays_to_the_end("x=(a=1", 4)]
 #[case::a_statement_boundary_ends_the_parameter_list("x=(a=1;b=2)", 4)]
 #[case::a_boundary_before_the_default_leaves_nothing_to_pay("x=(a;b=2)", 0)]
+#[case::a_semicolon_in_an_object_type_does_not_end_the_parameter_list("x=(a:{x:number;}=1);", 17)]
+#[case::a_newline_in_an_object_default_does_not_end_the_parameter_list("x=(a={get\nx(){}}=1);", 17)]
 fn typescript_speculative_work(#[case] source: &str, #[case] expected: usize) {
     assert_eq!(work(source, false), expected);
 }
