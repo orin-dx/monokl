@@ -110,7 +110,8 @@ silently pick one when implementing — spec@1 for this subsystem must state the
 
 5. **Error output (07#19). Resolved:** a failed search prints one structured error through michi on stderr
    (`error`, `message`, `causes`, `exit_code`) and exits 1; a bad command line exits 2. There is no `render_error` and no
-   miette.
+   miette. michi redacts credential-shaped text (`token=...`, `Authorization: Bearer ...`, URL userinfo) in the message and
+   the causes, so a path argument that looks like one is printed with `[REDACTED]` in its place.
 
 ## Removed variants — caller contract
 
