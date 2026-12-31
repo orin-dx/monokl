@@ -2409,13 +2409,18 @@ mod tests {
         use std::ffi::OsStr;
         use std::os::unix::ffi::OsStrExt;
 
-        // Counted whether or not the file would match or is a test, and directories are not counted.
+        // Counted whether or not the file would match or has a test name, and directories are not counted. A test
+        // directory with a UTF-8 name is not walked when tests are skipped, so a file in it is a test path whatever its
+        // name and is neither listed nor counted; a directory whose name is not UTF-8 cannot be classified and is walked.
         let (_dir, root) = tree(&[("a.ts", b"alpha\n")]);
         fs::write(root.as_std_path().join(OsStr::from_bytes(b"bad\xff.ts")), b"alpha\n").unwrap();
         fs::write(root.as_std_path().join(OsStr::from_bytes(b"other\xff.ts")), b"beta\n").unwrap();
+        fs::write(root.as_std_path().join(OsStr::from_bytes(b"e\xff.test.ts")), b"alpha\n").unwrap();
         let dir = root.as_std_path().join(OsStr::from_bytes(b"dir\xfe"));
         fs::create_dir(&dir).unwrap();
         fs::write(dir.join("c.ts"), b"alpha\n").unwrap();
+        fs::create_dir_all(dir.join("test")).unwrap();
+        fs::write(dir.join("test").join("f.ts"), b"alpha\n").unwrap();
         fs::create_dir_all(root.join("test")).unwrap();
         fs::write(root.as_std_path().join("test").join(OsStr::from_bytes(b"d\xff.ts")), b"alpha\n").unwrap();
         let result = search_files(&root, &["alpha"], &TextSearchOptions::default()).unwrap();
@@ -2424,10 +2429,13 @@ mod tests {
             TextSearchResult {
                 hits: hits(&root, &[("a.ts", vec![hit(1, "alpha")])]),
                 files_total: 1,
-                non_utf8_paths: 4,
+                non_utf8_paths: 5,
                 ..TextSearchResult::default()
             }
         );
+        let allowed =
+            search_files(&root, &["alpha"], &TextSearchOptions { allow_tests: true, ..TextSearchOptions::default() });
+        assert_eq!(allowed.unwrap().non_utf8_paths, 6);
     }
 
     #[cfg(unix)]
