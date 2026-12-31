@@ -315,11 +315,10 @@ pub(crate) fn search_in_batches_with(
     let Some(matchers) = matchers else {
         return Ok((result, retained));
     };
-    // Passthru hands every line to the sink, so a CRLF line the matcher rejected because it saw the `\r` can still be
-    // checked against its text without the terminator. BOM sniffing is off so a UTF-16 file's NUL bytes mark it binary
-    // and a UTF-8 BOM stays in the first line's text instead of being decoded away.
+    // BOM sniffing is off so a UTF-16 file's NUL bytes mark it binary and a UTF-8 BOM stays in the first line's text
+    // instead of being decoded away.
     let mut searcher_builder = SearcherBuilder::new();
-    searcher_builder.binary_detection(BinaryDetection::quit(b'\x00')).bom_sniffing(false).passthru(true);
+    searcher_builder.binary_detection(BinaryDetection::quit(b'\x00')).bom_sniffing(false);
     // The `ignore` crate's own parent support reads every ancestor up to `/`, so the walk covers the root and the
     // repository's parent files are applied by `ParentIgnores`. Global and `.git/info/exclude` rules stay off so the
     // same checkout gives the same result on every machine.
@@ -393,10 +392,10 @@ pub(crate) fn search_in_batches_with(
         let searched: Vec<Searched> = batch
             .into_par_iter()
             .map_init(
-                || searcher_builder.build(),
-                |searcher, item| match item {
+                || Searchers::new(&searcher_builder),
+                |searchers, item| match item {
                     WalkItem::File(path) => {
-                        let outcome = search_file(searcher, &matchers, &path, &limits, access);
+                        let outcome = search_file(searchers, &matchers, &path, &limits, access);
                         Searched::File(path, outcome)
                     }
                     WalkItem::WalkError(error) => Searched::WalkError(error),
@@ -636,8 +635,24 @@ struct FileLimits {
     deadline: Option<Instant>,
 }
 
+/// The two ways a file is searched. Only a line's text without its terminator decides whether it matches, and the
+/// searcher strips only the `\n`, so it may reject a CRLF line whose text matches: `every_line` hands every line of a
+/// streamed file to the sink to be checked again. A file in memory has its `\r\n` terminators made `\n` first, which
+/// leaves every line's text and number as they were and makes the searcher's verdict final, so `matches_only` hands
+/// over only the lines that matched, in a typical file a small share of them.
+struct Searchers {
+    every_line: Searcher,
+    matches_only: Searcher,
+}
+
+impl Searchers {
+    fn new(builder: &SearcherBuilder) -> Self {
+        Self { every_line: builder.clone().passthru(true).build(), matches_only: builder.build() }
+    }
+}
+
 fn search_file(
-    searcher: &mut Searcher,
+    searchers: &mut Searchers,
     matchers: &Matchers,
     path: &Utf8Path,
     limits: &FileLimits,
@@ -655,9 +670,10 @@ fn search_file(
     };
     let mut sink = LineCollector::new(matchers, limits.max_line_bytes);
     if let Some(retention) = access.retention.filter(|retention| retention.wants(len)) {
-        return search_in_memory(searcher, matchers, &file, len, retention, sink);
+        return search_in_memory(searchers, matchers, &file, len, retention, sink);
     }
-    match searcher.search_file(&matchers.all, &file, &mut sink) {
+    // A streamed file is not seen whole before it is searched, so whether it holds a `\r` is not known.
+    match searchers.every_line.search_file(&matchers.all, &file, &mut sink) {
         Err(_) => FileOutcome::Unreadable,
         Ok(()) if sink.binary => FileOutcome::Binary,
         Ok(()) => FileOutcome::Lines(sink.hits, sink.truncated, None),
@@ -668,7 +684,7 @@ fn search_file(
 /// `retention` has room for it. The `len` bytes the file had when it was opened are read, so a file that grew since is
 /// searched as it was.
 fn search_in_memory(
-    searcher: &mut Searcher,
+    searchers: &mut Searchers,
     matchers: &Matchers,
     file: &File,
     len: u64,
@@ -680,7 +696,9 @@ fn search_in_memory(
     if text.contains(&0) {
         return FileOutcome::Binary;
     }
-    match searcher.search_slice(&matchers.all, &text, &mut sink) {
+    let haystack = if text.contains(&b'\r') { Cow::Owned(crlf_to_lf(&text)) } else { Cow::Borrowed(text.as_slice()) };
+    sink.crlf_terminators = false;
+    match searchers.matches_only.search_slice(&matchers.all, &haystack, &mut sink) {
         Err(_) => FileOutcome::Unreadable,
         Ok(()) if sink.binary => FileOutcome::Binary,
         Ok(()) => {
@@ -688,6 +706,18 @@ fn search_in_memory(
             FileOutcome::Lines(sink.hits, sink.truncated, kept)
         }
     }
+}
+
+/// `text` with each `\r\n` made `\n`. A `\r` that is not followed by `\n` is line content and stays.
+fn crlf_to_lf(text: &[u8]) -> Vec<u8> {
+    let mut lf = Vec::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.windows(2).position(|pair| pair == b"\r\n") {
+        lf.extend_from_slice(&rest[..at]);
+        rest = &rest[at + 1..];
+    }
+    lf.extend_from_slice(rest);
+    lf
 }
 
 /// Reads up to `len` bytes of `reader` in as few reads as the file allows, and none past `len`, so a file that has the
@@ -720,6 +750,9 @@ fn read_up_to(mut reader: impl Read, len: u64) -> io::Result<Vec<u8>> {
 /// the terminator: a pattern always sees exactly the text a hit reports.
 struct LineCollector<'m> {
     matchers: &'m Matchers,
+    /// Whether a line can end in a `\r\n` terminator. False when they were made `\n` before the search, so a `\r`
+    /// before a line's `\n` is its text.
+    crlf_terminators: bool,
     hits: Vec<LineHit>,
     binary: bool,
     /// The most bytes of a line's text a hit keeps.
@@ -738,17 +771,21 @@ struct LineMatches {
 
 impl<'m> LineCollector<'m> {
     fn new(matchers: &'m Matchers, max_line_bytes: usize) -> Self {
-        Self { matchers, hits: Vec::new(), binary: false, max_line_bytes, truncated: 0 }
+        Self { matchers, crlf_terminators: true, hits: Vec::new(), binary: false, max_line_bytes, truncated: 0 }
     }
 
     /// Records `line` as a hit when it matches. `searcher_matched` is the searcher's verdict, which is final unless the
-    /// line ends in `\r\n`.
+    /// line ends in a `\r\n` terminator.
     fn line(&mut self, line_number: Option<u64>, line: &[u8], searcher_matched: bool) -> io::Result<()> {
-        let crlf = line.ends_with(b"\r\n");
+        let crlf = self.crlf_terminators && line.ends_with(b"\r\n");
         if !searcher_matched && !crlf {
             return Ok(());
         }
-        let text = without_line_terminator(line);
+        let text = if self.crlf_terminators {
+            without_line_terminator(line)
+        } else {
+            line.strip_suffix(b"\n").unwrap_or(line)
+        };
         let kept = cut_at_char_boundary(text, self.max_line_bytes);
         let found = self.find_matches(text, kept.len())?;
         if !found.any {
@@ -1193,6 +1230,80 @@ mod tests {
         prop::collection::vec(prop::sample::select(bytes.to_vec()), 0..48)
     }
 
+    /// The hits and the count of cut lines a search of `text` for `patterns` gives, with every line handed to the sink as
+    /// a streamed file is searched, or with `\r\n` made `\n` and only matching lines handed over as a file in memory is.
+    fn collect(patterns: &[&str], text: &[u8], max_line_bytes: usize, in_memory: bool) -> (Vec<LineHit>, u64) {
+        let matchers = compile(patterns).unwrap().unwrap();
+        let mut searchers = Searchers::new(SearcherBuilder::new().binary_detection(BinaryDetection::quit(b'\x00')));
+        let mut sink = LineCollector::new(&matchers, max_line_bytes);
+        if in_memory {
+            sink.crlf_terminators = false;
+            searchers.matches_only.search_slice(&matchers.all, &crlf_to_lf(text), &mut sink).unwrap();
+        } else {
+            searchers.every_line.search_slice(&matchers.all, text, &mut sink).unwrap();
+        }
+        assert!(!sink.binary);
+        (sink.hits, sink.truncated)
+    }
+
+    /// Text of LF, CRLF and mixed lines, lone and doubled `\r`, a last line with or without a terminator, empty lines,
+    /// non-ASCII, invalid UTF-8 and lines longer than a small cut.
+    fn line_text() -> impl Strategy<Value = Vec<u8>> {
+        let pieces: Vec<&[u8]> = vec![
+            b"a",
+            b"b",
+            b"ab",
+            b" ",
+            b"\n",
+            b"\r\n",
+            b"\r",
+            b"\r\r\n",
+            b"\n\n",
+            b"_",
+            b"1",
+            b"$",
+            b".",
+            "\u{e9}".as_bytes(),
+            "\u{c9}".as_bytes(),
+            "\u{1f600}".as_bytes(),
+            b"\xff",
+            b"\xc3",
+            b"\xe2\x82",
+            b"\t",
+        ];
+        prop::collection::vec(prop::sample::select(pieces), 0..80).prop_map(|pieces| pieces.concat())
+    }
+
+    #[rstest]
+    #[case::none(b"alpha\nbeta", b"alpha\nbeta")]
+    #[case::crlf(b"a\r\nb\r\n", b"a\nb\n")]
+    #[case::lone(b"a\rb\r", b"a\rb\r")]
+    #[case::doubled(b"a\r\r\n\r\n", b"a\r\n\n")]
+    #[case::mixed(b"\r\na\nb\r\nc", b"\na\nb\nc")]
+    fn crlf_to_lf_changes_only_crlf_pairs(#[case] text: &[u8], #[case] expected: &[u8]) {
+        assert_eq!(crlf_to_lf(text), expected);
+    }
+
+    proptest! {
+        /// Searching a file in memory, with `\r\n` made `\n` and only matching lines handed over, finds exactly what
+        /// handing every line of the file as it is to the sink finds: the same lines, numbers, text, starts and cuts.
+        #[test]
+        fn a_search_in_memory_finds_what_a_search_of_every_line_finds(
+            text in line_text(),
+            patterns in prop::collection::vec(
+                prop::sample::select(vec![
+                    "a", "ab", "^a", "a$", "^$", "^", "$", r"b\b", r"\bb", r"\w+", ".", "a b", r"\s", r"\S$", r"\r",
+                    r"\r$", r"^\r", r"a\r", r"[^a]$", r"\s$", r".$", "\u{e9}", "\u{c9}t", r"\p{L}", "(?-m)a$", r"a\z",
+                    r"\Aa", r"\x{FFFD}", "[^a]", "a|b", r"\n", r"a\nb",
+                ]),
+                1..3,
+            ),
+            max_line_bytes in prop::sample::select(vec![1_usize, 2, 3, 5, 8, MAX_LINE_BYTES]),
+        ) {
+            prop_assert_eq!(collect(&patterns, &text, max_line_bytes, true), collect(&patterns, &text, max_line_bytes, false));
+        }
+    }
+
     proptest! {
         /// One pass over the chunks gives each offset the answer a walk from the start gives it.
         #[test]
@@ -1607,6 +1718,16 @@ mod tests {
         opts: &TextSearchOptions,
         budget: usize,
     ) -> (TextSearchResult, BTreeMap<String, Vec<u8>>, u64) {
+        search_retaining_for(root, &["alpha"], opts, budget)
+    }
+
+    /// [`search_retaining`] for any patterns.
+    fn search_retaining_for(
+        root: &Utf8Path,
+        patterns: &[&str],
+        opts: &TextSearchOptions,
+        budget: usize,
+    ) -> (TextSearchResult, BTreeMap<String, Vec<u8>>, u64) {
         use std::sync::atomic::{AtomicU64, Ordering};
 
         let opens = AtomicU64::new(0);
@@ -1616,7 +1737,7 @@ mod tests {
         };
         let retention = Retention::new(budget);
         let access = FileAccess { open: &open, retention: Some(&retention) };
-        let (result, retained) = search_in_batches_with(root, &["alpha"], opts, &|_| true, || 4, &access).unwrap();
+        let (result, retained) = search_in_batches_with(root, patterns, opts, &|_| true, || 4, &access).unwrap();
         let retained = retained
             .into_iter()
             .map(|(path, bytes)| (path.strip_prefix(root).unwrap().to_string(), bytes.into_bytes()))
@@ -1656,6 +1777,34 @@ mod tests {
         let opts = TextSearchOptions::default();
         let (retained_result, _, _) = search_retaining(&root, &opts, 1 << 20);
         assert_eq!(retained_result, search_files(&root, &["alpha"], &opts).unwrap());
+    }
+
+    /// A file searched from memory has its `\r\n` made `\n` and only its matching lines handed over, so a CRLF line that
+    /// matches only without its `\r` is still found, and a `\r` before a CRLF terminator is still text, as when streamed.
+    #[rstest]
+    #[case::crlf_end_anchor(b"alpha\r\nbeta alpha\r\n", "alpha$", vec![hit_in(1, "alpha", 0..1), hit_in(2, "beta alpha", 5..6)])]
+    #[case::crlf_both_anchors(b"alpha\r\nalpha beta\r\n", "^alpha$", vec![hit_in(1, "alpha", 0..1)])]
+    #[case::crlf_empty_line(b"alpha\r\n\r\nx\r\n", "^$", vec![hit_in(2, "", 0..1)])]
+    #[case::crlf_terminator_is_not_seen(b"alpha\r\n", r"\r", vec![])]
+    #[case::mixed_endings(b"a alpha\nb alpha\r\nc alpha", "alpha$", vec![hit_in(1, "a alpha", 2..3), hit_in(2, "b alpha", 2..3), hit_in(3, "c alpha", 2..3)])]
+    #[case::no_final_newline_after_crlf(b"x\r\nalpha", "alpha$", vec![hit_in(2, "alpha", 0..1)])]
+    #[case::lone_carriage_return(b"alpha\rbeta\nalpha\r", r"alpha\r$", vec![hit_in(2, "alpha\r", 0..1)])]
+    #[case::carriage_return_before_crlf(b"alpha\r\r\n", r"^alpha\r$", vec![hit_in(1, "alpha\r", 0..1)])]
+    #[case::lone_carriage_return_is_not_a_line_end(b"alpha\rbeta\r\n", "alpha$", vec![])]
+    #[case::invalid_utf8_crlf(b"\xFF alpha\r\nalpha \xFE\r\n", "alpha$", vec![hit_in(1, "\u{FFFD} alpha", 4..5)])]
+    #[case::lf_only(b"alpha\nbeta alpha\n", "alpha$", vec![hit_in(1, "alpha", 0..1), hit_in(2, "beta alpha", 5..6)])]
+    fn a_file_with_or_without_a_carriage_return_searched_from_memory_gives_what_a_streamed_search_gives(
+        #[case] contents: &[u8],
+        #[case] pattern: &str,
+        #[case] expected: Vec<LineHit>,
+    ) {
+        let (_dir, root) = tree(&[("a.ts", contents)]);
+        let opts = TextSearchOptions::default();
+        let (retained_result, _, _) = search_retaining_for(&root, &[pattern], &opts, 1 << 20);
+        let streamed = search_files(&root, &[pattern], &opts).unwrap();
+        assert_eq!(retained_result, streamed);
+        let expected = if expected.is_empty() { hits(&root, &[]) } else { hits(&root, &[("a.ts", expected)]) };
+        assert_eq!(streamed.hits, expected);
     }
 
     #[test]
