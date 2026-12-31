@@ -121,6 +121,13 @@ impl Language {
     }
 }
 
+/// Whether a directory, as a path relative to the search root, makes every file under it a test file. The directory's
+/// own name counts, as does any directory above it below the root. This is the directory half of [`is_test_path`], so a
+/// walk that skips such a directory skips only files [`is_test_path`] would skip one by one.
+pub(crate) fn is_test_dir(relative: &Utf8Path) -> bool {
+    relative.components().any(|component| TEST_DIRS.contains(&component.as_str()))
+}
+
 /// Whether a path relative to the search root is a test file: it is under a test directory, or its name is a test name
 /// of its language. Directories above the root never make a file a test.
 ///
@@ -135,10 +142,8 @@ impl Language {
 /// ```
 #[must_use]
 pub fn is_test_path(relative: &Utf8Path) -> bool {
-    let in_test_dir = relative
-        .parent()
-        .is_some_and(|dirs| dirs.components().any(|component| TEST_DIRS.contains(&component.as_str())));
-    in_test_dir || Language::of(relative).is_some_and(|language| language.is_test_file(relative))
+    relative.parent().is_some_and(is_test_dir)
+        || Language::of(relative).is_some_and(|language| language.is_test_file(relative))
 }
 
 /// Turns source files into [`FileAnalysis`] values.
@@ -287,6 +292,26 @@ mod tests {
     #[case("src/a.test.ts.map", false)]
     fn test_paths(#[case] path: &str, #[case] expected: bool) {
         assert_eq!(is_test_path(Utf8Path::new(path)), expected);
+    }
+
+    #[rstest]
+    #[case("test", true)]
+    #[case("tests", true)]
+    #[case("spec", true)]
+    #[case("__tests__", true)]
+    #[case("src/test", true)]
+    #[case("src/__tests__/test_utils", true)]
+    #[case("a/spec/b/c", true)]
+    #[case("", false)]
+    #[case("src", false)]
+    #[case("test_utils", false)]
+    #[case("src/testing", false)]
+    #[case("src/specs", false)]
+    #[case("Test", false)]
+    #[case("a.test.ts", false)]
+    #[case("tests.rs", false)]
+    fn test_dirs(#[case] path: &str, #[case] expected: bool) {
+        assert_eq!(is_test_dir(Utf8Path::new(path)), expected);
     }
 
     /// Records what `analyze` receives and returns a canned result for `ok.ts`.

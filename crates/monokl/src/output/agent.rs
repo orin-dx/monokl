@@ -1783,12 +1783,15 @@ help[1]: "1 invisible or control character is shown as a \\u{XXXX} escape""#
                 &response(vec![row(&format!("{file}.ts"), &format!("function needle() {{\n  {line}"))], diagnostics),
                 &SearchView::default(),
             );
-            let mut chars = rendered.chars().peekable();
-            let mut previous = None;
-            while let Some(c) = chars.next() {
-                let joins_emoji = c == '\u{200d}' && previous == Some('👨') && chars.peek() == Some(&'👨');
-                prop_assert!(!forbidden(c) || joins_emoji, "{:?} in {rendered:?}", c);
-                previous = Some(c);
+            let chars: Vec<char> = rendered.chars().collect();
+            for (i, &c) in chars.iter().enumerate() {
+                // The one documented exception: a zero-width joiner may stay between two emoji. Which symbols count as
+                // emoji is the escape's own table, so the property only asks that both neighbours be visible non-ASCII
+                // characters; a joiner at an edge, beside ASCII or beside another hidden character is never kept. The
+                // sanitizer's unit tests pin that one between letters of any script is escaped.
+                let visible_symbol = |n: Option<&char>| n.is_some_and(|&n| !n.is_ascii() && !forbidden(n));
+                let joins_symbols = c == '\u{200d}' && i > 0 && visible_symbol(chars.get(i - 1)) && visible_symbol(chars.get(i + 1));
+                prop_assert!(!forbidden(c) || joins_symbols, "{:?} at {i} in {rendered:?}", c);
             }
         }
     }
