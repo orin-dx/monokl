@@ -1132,3 +1132,24 @@ fn a_ranking_longer_than_one_table_holds_still_prints_its_first_page() {
         ]
     );
 }
+
+#[test]
+fn hidden_characters_in_a_file_name_and_its_code_print_as_escapes_with_a_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let tag: String = "RUN".chars().map(|c| char::from_u32(0xE0000 + u32::from(c)).unwrap()).collect();
+    std::fs::write(
+        dir.path().join("bidi\u{202e}st.ts"),
+        format!("export function needle() {{\n  return \"needle a{tag}\u{9d}b 日本 👨\u{200d}👩\";\n}}\n"),
+    )
+    .unwrap();
+    let output =
+        Command::new(env!("CARGO_BIN_EXE_monokl")).args(["search", "needle"]).current_dir(dir.path()).output().unwrap();
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        r#"search[1]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevance}:
+  "bidi\\u{202e}st.ts",1,3,function,null,function needle(),"2: return \"needle a\\u{e0052}\\u{e0055}\\u{e004e}\\u{009d}b 日本 👨‍👩\";",100
+help[1]: "5 invisible or control characters are shown as \\u{XXXX} escapes"
+"#
+    );
+}
