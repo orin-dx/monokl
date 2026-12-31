@@ -51,6 +51,21 @@
 //! What it does not do is price a nest down: `</div>` costs as much as `<div>`, so a file with more than about 4,000
 //! keyed JSX elements (`<li key={i}>text</li>`) or 13,000 empty ones in one expression, or about 32,000 operands and
 //! operators in one statement, is over the cap whatever its depth.
+//!
+//! # Speculative work
+//!
+//! Depth bounds the stack, not the time or memory of a parse. The TypeScript parser reads a `(` that may start an arrow
+//! function's parameters as parameters first, and reads it again as an expression when no `=>` follows. A default value
+//! in those parameters is an expression that can hold the next such `(`, so each byte is read again for every one of
+//! them around it, and the memory the failed readings took is kept until the parse ends. `(a=(a=(a=...` 4,000 levels
+//! deep is 16 KB of source and takes seconds and 750 MiB; a 4 MB file of 64-level nests takes 4 GiB.
+//!
+//! [`check_bounded`] therefore also counts that work: the length of every `(` that does not follow an operand (so not a
+//! call) and holds a `=` before it closes, directly or in the `[` and `{` of a pattern inside it, summed over all of
+//! them. A nest pays its length times its depth, ordinary code a small multiple of its length. A `(` that never closes
+//! pays up to the end of the source. This is evidence, not proof: the shapes it counts are the ones measured to blow
+//! up, and a `=` it cannot place is counted, never ignored. Any other `=` and any `(` that might be a call are not
+//! priced, so a shape slow for a reason other than an arrow function's default is not caught here.
 
 use std::ops::Range;
 
@@ -109,6 +124,16 @@ impl Syntax {
         }
     }
 
+    /// Whether a `(` may be read twice, once as an arrow function's parameters: Rust has no such grammar.
+    const fn speculates_arrows(self) -> bool {
+        match self {
+            #[cfg(feature = "lang-ts")]
+            Self::TypeScript { .. } => true,
+            #[cfg(feature = "lang-rust")]
+            Self::Rust => false,
+        }
+    }
+
     #[cfg(feature = "lang-rust")]
     const fn is_rust(self) -> bool {
         match self {
@@ -121,19 +146,46 @@ impl Syntax {
 
 /// The largest cost the source can reach, or the first cost over `limit` if it passes it, which ends the scan early so
 /// the frame stack stays within `limit / FRAME_COST` entries.
+#[cfg(test)]
 pub(crate) fn peak_cost(source: &str, syntax: Syntax, limit: usize) -> usize {
     let mut scan = Scan::new(source.as_bytes(), syntax, limit);
-    while scan.i < scan.bytes.len() && scan.peak <= limit {
-        scan.step();
-    }
+    scan.run();
     scan.peak
 }
 
 /// `Ok` if `source` nests no deeper than `max_levels` levels of brackets, or the equivalent in other nesting.
 pub(crate) fn check(source: &str, syntax: Syntax, max_levels: usize) -> Result<(), Degradation> {
+    check_bounded(source, syntax, max_levels, usize::MAX)
+}
+
+/// [`check`] that also refuses a TypeScript source whose speculative work, in bytes read again (see the module
+/// documentation), is over `max_work`.
+pub(crate) fn check_bounded(
+    source: &str,
+    syntax: Syntax,
+    max_levels: usize,
+    max_work: usize,
+) -> Result<(), Degradation> {
     let limit = max_levels * FRAME_COST;
-    let cost = peak_cost(source, syntax, limit);
-    if cost > limit { Err(Degradation::TooDeep { depth: cost.div_ceil(FRAME_COST), cap: max_levels }) } else { Ok(()) }
+    let mut scan = Scan::new(source.as_bytes(), syntax, limit);
+    scan.max_work = max_work;
+    scan.run();
+    if scan.peak > limit {
+        Err(Degradation::TooDeep { depth: scan.peak.div_ceil(FRAME_COST), cap: max_levels })
+    } else if scan.work > max_work {
+        Err(Degradation::TooCostly { work: scan.work, cap: max_work })
+    } else {
+        Ok(())
+    }
+}
+
+/// The speculative work of `source` (see the module documentation), or the first total over `max_work`.
+#[cfg(test)]
+pub(crate) fn speculative_work(source: &str, syntax: Syntax, max_work: usize) -> usize {
+    let mut scan = Scan::new(source.as_bytes(), syntax, usize::MAX);
+    scan.max_work = max_work;
+    scan.run();
+    scan.work
 }
 
 /// A JSX tag being read.
@@ -161,6 +213,22 @@ struct Frame {
     head: bool,
     /// The `${` of a template, whose closer resumes the template's text.
     template: bool,
+    /// The index in the frame stack of the `(` that a `=` here would make a default value of an arrow function's
+    /// parameter: this frame, or the one a pattern's `[` or `{` sits in.
+    arrow: Option<usize>,
+    /// What the `=`s and statement boundaries with this frame as their `arrow` showed.
+    speculation: Speculation,
+}
+
+/// Whether the parser may read a `(` twice, as an arrow function's parameters and then as an expression.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Speculation {
+    /// Nothing has shown that it might.
+    Unknown,
+    /// A `=` in it may be a default, so the parser may read all of it twice.
+    Defaults,
+    /// A statement boundary was in it, so it is no parameter list.
+    Ended,
 }
 
 /// What follows skipped text.
@@ -192,6 +260,10 @@ enum Last {
     HeadWord,
     /// A word that is an operator in some positions and a name in others, such as `of` or `await`.
     ContextualWord,
+    /// `async`, whose `(` may start an arrow function's parameters.
+    Async,
+    /// `=>`, whose `{` is a body and not a pattern.
+    Arrow,
 }
 
 struct Scan<'s> {
@@ -229,6 +301,10 @@ struct Scan<'s> {
     plain: Option<Region>,
     /// Closers before this offset pop nothing.
     no_pop_until: usize,
+    /// The speculative work so far: the summed length of the closed frames whose `speculation` is `Defaults`.
+    work: usize,
+    /// The work over which the scan stops.
+    max_work: usize,
     /// Bytes the regular-expression lookaheads have read in all; a test stops a scan that reads past its bound.
     #[cfg(test)]
     lookahead_read: usize,
@@ -256,8 +332,24 @@ impl<'s> Scan<'s> {
             newline: false,
             plain: None,
             no_pop_until: 0,
+            work: 0,
+            max_work: usize::MAX,
             #[cfg(test)]
             lookahead_read: 0,
+        }
+    }
+
+    /// Scans until the end of the source or until a bound is passed. A frame of `Defaults` still open at the end pays
+    /// up to there, because the parser reads it to the end before it gives up.
+    fn run(&mut self) {
+        while self.i < self.bytes.len() && self.peak <= self.limit && self.work <= self.max_work {
+            self.step();
+        }
+        if self.i >= self.bytes.len() {
+            let end = self.bytes.len();
+            for frame in self.frames.iter().filter(|frame| frame.speculation == Speculation::Defaults) {
+                self.work = self.work.saturating_add(end - frame.pos);
+            }
         }
     }
 
@@ -287,6 +379,7 @@ impl<'s> Scan<'s> {
     /// Where a statement boundary takes the cost. In a file that may hold JSX the text between tags can look like
     /// anything, including statement boundaries, so what an element charged stays charged.
     fn reset(&mut self) {
+        self.end_speculation();
         self.cost = if self.syntax.text_may_hide_code() { self.keep } else { self.base };
         self.keep = self.cost;
     }
@@ -367,10 +460,42 @@ impl<'s> Scan<'s> {
             // `a++` and `a--` end an operand, and `a!` does when it follows one.
             b'+' | b'-' => operand = previous == byte && self.i > 0,
             b'!' => operand = self.operand,
+            // Only `==`, `===` and `=>` are known not to be a default; `<=`, `!=` and the like are counted.
+            b'=' if !matches!(self.at(self.i + 1), b'=' | b'>') && previous != b'=' => self.mark_speculative(),
             _ => {}
         }
         self.token(operand);
+        if byte == b'>' && previous == b'=' {
+            self.last = Last::Arrow;
+        }
         self.i += 1;
+    }
+
+    /// A statement boundary cannot be inside a parameter list, so the `(` the innermost frame links to is not one: the
+    /// parser's reading of it as one fails here at the latest, which is what it pays for, and no later `=` counts.
+    fn end_speculation(&mut self) {
+        let at = self.i;
+        let arrow = self.frames.last().and_then(|frame| frame.arrow);
+        if let Some(frame) = arrow.and_then(|index| self.frames.get_mut(index)) {
+            if frame.speculation == Speculation::Defaults {
+                self.work = self.work.saturating_add(at - frame.pos);
+            }
+            frame.speculation = Speculation::Ended;
+        }
+    }
+
+    /// A `=` makes the `(` it may be a default in a frame the parser may read twice, unless it is a JSX attribute's.
+    fn mark_speculative(&mut self) {
+        let depth = self.frames.len();
+        if self.tags.last().is_some_and(|tag| tag.depth == depth) {
+            return;
+        }
+        let arrow = self.frames.last().and_then(|frame| frame.arrow);
+        if let Some(frame) = arrow.and_then(|index| self.frames.get_mut(index))
+            && frame.speculation == Speculation::Unknown
+        {
+            frame.speculation = Speculation::Defaults;
+        }
     }
 
     /// Gives up the tags still open at this depth: a `;` or a closer that closes nothing cannot be inside one.
@@ -431,6 +556,8 @@ impl<'s> Scan<'s> {
             self.last = Last::HeadWord;
         } else if is_contextual_word(word) {
             self.last = Last::ContextualWord;
+        } else if word == b"async" {
+            self.last = Last::Async;
         }
         self.i = end;
     }
@@ -456,6 +583,16 @@ impl<'s> Scan<'s> {
 
     fn push(&mut self, kind: u8, head: bool, template: bool) {
         self.template_frames += usize::from(template);
+        // A `(` after an operand is a call, and a `{` after `)` or `=>` is a body: neither is a parameter list or a
+        // pattern in one.
+        let arrow = match kind {
+            _ if template || head || !self.syntax.speculates_arrows() => None,
+            b'(' if !self.operand || self.last == Last::Async => Some(self.frames.len()),
+            b'[' | b'{' if !self.operand && self.last != Last::Arrow => {
+                self.frames.last().and_then(|frame| frame.arrow)
+            }
+            _ => None,
+        };
         self.frames.push(Frame {
             jsx: self.jsx_open,
             kind,
@@ -465,6 +602,8 @@ impl<'s> Scan<'s> {
             keep: self.keep,
             head,
             template,
+            arrow,
+            speculation: Speculation::Unknown,
         });
         self.bump(FRAME_COST);
         self.base = self.cost;
@@ -497,6 +636,9 @@ impl<'s> Scan<'s> {
             return;
         };
         self.template_frames -= usize::from(frame.template);
+        if frame.speculation == Speculation::Defaults {
+            self.work = self.work.saturating_add(self.i + 1 - frame.pos);
+        }
         self.cost = frame.cost;
         self.base = frame.base;
         self.keep = frame.keep;

@@ -96,6 +96,49 @@ fn rust_costs(#[case] source: &str, #[case] expected: usize) {
     assert_eq!(rust(source), expected);
 }
 
+fn work(source: &str, jsx: bool) -> usize {
+    speculative_work(source, Syntax::TypeScript { jsx }, usize::MAX)
+}
+
+#[rstest]
+#[case::a_default_pays_its_parenthesis("x=(a=1);", 5)]
+#[case::a_call_is_not_a_parameter_list("f(a=1);", 0)]
+#[case::a_comparison_is_not_a_default("x=(a==1);", 0)]
+#[case::an_arrow_is_not_a_default("x=(a=>1);", 0)]
+#[case::a_default_in_an_object_pattern("x=({a=1});", 7)]
+#[case::a_default_in_an_array_pattern("x=([a=1]);", 7)]
+#[case::async_parameters("x=async(a=1);", 5)]
+#[case::nested_defaults_pay_each_level("x=(a=(a=1));", 14)]
+#[case::a_default_inside_a_call_pays_only_the_outer_level("x=(a=f(a=1));", 10)]
+#[case::an_arrow_body_is_not_a_pattern("x=(a)=>{b=1};", 0)]
+#[case::a_function_body_is_not_a_pattern("x=(function(){a=1});", 0)]
+#[case::an_unclosed_parenthesis_pays_to_the_end("x=(a=1", 4)]
+#[case::a_statement_boundary_ends_the_parameter_list("x=(a=1;b=2)", 4)]
+#[case::a_boundary_before_the_default_leaves_nothing_to_pay("x=(a;b=2)", 0)]
+fn typescript_speculative_work(#[case] source: &str, #[case] expected: usize) {
+    assert_eq!(work(source, false), expected);
+}
+
+#[rstest]
+#[case::an_attribute_is_not_a_default("x=(<a b=\"1\" />);", 0, 13)]
+#[case::an_element_with_text_does_not_hold_its_parenthesis_open("x=(<a>t</a>); y=1;", 0, 0)]
+fn jsx_attributes_are_not_defaults(#[case] source: &str, #[case] jsx: usize, #[case] plain: usize) {
+    assert_eq!((work(source, true), work(source, false)), (jsx, plain));
+}
+
+#[test]
+fn rust_has_no_speculative_work() {
+    assert_eq!(speculative_work("fn f() { let x = (a = 1); }", Syntax::Rust, usize::MAX), 0);
+}
+
+#[test]
+fn the_scan_stops_once_the_work_passes_its_bound() {
+    let source = format!("x={}1{};", "(a=".repeat(100_000), ")".repeat(100_000));
+    let work = speculative_work(&source, Syntax::TypeScript { jsx: false }, 1_000);
+    // The innermost levels close first and pay 5, 9, 13, ... bytes: the first total over 1,000 is at the 22nd.
+    assert_eq!(work, (0..22).map(|level| 5 + 4 * level).sum::<usize>());
+}
+
 #[test]
 fn the_scan_stops_at_the_limit_and_reports_the_cost_that_passed_it() {
     let source = "(".repeat(1_000_000);

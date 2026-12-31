@@ -1125,6 +1125,43 @@ export namespace N {}
     }
 
     #[rstest]
+    #[case::defaults("a.ts", "(a=", ")")]
+    #[case::a_default_after_another_parameter("a.ts", "(a,b=", ")")]
+    #[case::object_pattern_defaults("a.ts", "({a=", "})")]
+    #[case::array_pattern_defaults("a.ts", "([a=", "])")]
+    #[case::object_defaults("a.ts", "(a={b:", "})")]
+    #[case::array_defaults("a.ts", "(a=[", "])")]
+    #[case::async_parameters("a.ts", "async(a=", ")")]
+    #[case::generic_parameters("a.ts", "<T>(a=", ")")]
+    #[case::inside_a_call("a.ts", "f((a=", "))")]
+    #[case::javascript("a.js", "(a=", ")")]
+    #[case::tsx("a.tsx", "(a=", ")")]
+    #[case::unclosed("a.ts", "(a=", "")]
+    fn nested_arrow_function_defaults_are_degraded_without_being_parsed(
+        #[case] path: &str,
+        #[case] open: &str,
+        #[case] close: &str,
+    ) {
+        // Parsed, 4,000 levels of the first case take seconds and 750 MiB; the scan refuses each depth at once.
+        for depth in [1_000, 4_000, 8_000, 16_000] {
+            let analysis = analyze_source(path, &expr(depth, open, "1", close));
+            assert_degraded(&analysis);
+            let refused = matches!(analysis.degradation,
+                Some(Degradation::TooCostly { work, cap }) if work > cap && cap == parse::MAX_SPECULATIVE_WORK)
+                || matches!(analysis.degradation,
+                    Some(Degradation::TooDeep { depth, cap }) if depth > cap && cap == parse::MAX_NESTING_LEVELS);
+            assert!(refused, "{open} at depth {depth}: {:?}", analysis.degradation);
+        }
+    }
+
+    #[test]
+    fn a_shallow_nest_of_arrow_function_defaults_is_parsed() {
+        let analysis = analyze_source("a.ts", &expr(100, "(a=", "1", ")"));
+        assert_eq!(analysis.degradation, None);
+        assert_eq!(outline(&analysis), [(1, SymbolKind::Variable, None)]);
+    }
+
+    #[rstest]
     #[case::a_string_in_jsx_text("a.tsx", "export const x = <p>'{", "}'</p>;")]
     #[case::a_comment_in_jsx_text("a.jsx", "export const x = <p>//{", "}\n</p>;")]
     #[case::a_regex_in_jsx_text("a.js", "export const x = <p>/{", "}/</p>;")]
