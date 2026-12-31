@@ -225,7 +225,7 @@ fn run_search(args: &SearchArgs) -> Result<String, String> {
 
 /// The deadline `--timeout` asks for; `0` asks for none.
 fn timeout(args: &SearchArgs) -> Option<Duration> {
-    (args.timeout > 0.0).then(|| Duration::from_secs_f64(args.timeout))
+    Duration::try_from_secs_f64(args.timeout).ok().filter(|_| args.timeout > 0.0)
 }
 
 fn relativize(path: &mut Utf8PathBuf, base: &Utf8PathBuf) {
@@ -235,7 +235,7 @@ fn relativize(path: &mut Utf8PathBuf, base: &Utf8PathBuf) {
 }
 
 fn error_text(error: &MonoklError) -> String {
-    error.to_domain_error().render()
+    error.to_domain_error().render(michi::OutputFormat::Text)
 }
 
 #[cfg(test)]
