@@ -741,7 +741,16 @@ Two changes, each with its own reason, shipped together because the second remov
 - **Rejected.** *Drop the characters.* Hides that the file held them. *Escape all of general category Cf.* Includes U+00AD and the Arabic number signs, which are visible. *Escape every non-ASCII character.* Breaks CJK identifiers and strings.
 - **Harness.** No harness query holds a flagged character, so the output of the 222 queries is byte-identical.
 
-## 56. A file searched in memory hands only its matching lines to the sink (2026-12-31)
+## 55. A search that skips tests does not walk test directories (2026-12-31)
+
+Trail 362.
+
+- **Change.** When tests are skipped, the walk does not enter a directory whose path below the root has a `test`, `tests`, `__tests__` or `spec` component. `is_test_path` is built on the same `is_test_dir`, so every file under such a directory is one `is_test_path` already skipped; the searched file set is unchanged.
+- **Diagnostics.** Nothing in a skipped test directory is listed, so a directory below it that cannot be listed, an ignore file in it that cannot be parsed, or a non-UTF-8 file name in it is no longer reported in `unreadable`, `walk_errors_without_path` or `non_utf8_paths`. That matches test files, which were never opened and so never reported. `--tests` reports them as before. This replaces §18's "Walk errors" rule for test directories when tests are skipped.
+- **Measured** (retired instructions, min of 5 interleaved runs, load 53 to 70): TypeScript v5.9.3 `createProgram` 4,100 to 1,220 M (-70%), no-match 4,051 to 825 M (-80%), `resolve module name` -30%, `return` -33%. zod, stress `bigline`, `biggen` and `many` have no test directories to skip and do not change beyond noise.
+- **Checked.** A differential test walks the fixtures, the crate source, every `target/rg-compare` and `target/bench` repository and a property-generated tree of test-like names with tests skipped, and compares the files found with the files found with tests allowed less `is_test_path`, with and without ignore files. Output of 261 harness queries plus `regex:\w+` per repository, at default flags, `--tests` and `--no-ignore`, is byte-identical to main (783 runs).
+
+## 59. A file searched in memory hands only its matching lines to the sink (2026-12-31)
 
 Trail 362.
 

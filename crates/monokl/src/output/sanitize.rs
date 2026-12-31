@@ -194,6 +194,9 @@ mod tests {
         let heart = "🏳\u{fe0f}\u{200d}🌈";
         assert_eq!(escaped(heart), (heart.to_owned(), 0));
         assert_eq!(escaped("a\u{200d}b"), ("a\\u{200d}b".to_owned(), 1));
+        assert_eq!(escaped("日\u{200d}本"), ("日\\u{200d}本".to_owned(), 1));
+        assert_eq!(escaped("é\u{200d}ü"), ("é\\u{200d}ü".to_owned(), 1));
+        assert_eq!(escaped("👨\u{200d}‼"), ("👨\u{200d}‼".to_owned(), 0));
         assert_eq!(escaped("👨\u{200d}"), ("👨\\u{200d}".to_owned(), 1));
         assert_eq!(escaped("\u{200d}👨"), ("\\u{200d}👨".to_owned(), 1));
         assert_eq!(escaped("👨\u{200d}\u{200d}👩"), ("👨\\u{200d}\\u{200d}👩".to_owned(), 2));
