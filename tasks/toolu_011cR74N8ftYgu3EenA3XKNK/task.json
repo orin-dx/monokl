@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_011cR74N8ftYgu3EenA3XKNK",
+  "agent_id": "a17c44f531a7595a7",
+  "subagent_type": "general-purpose",
+  "task_description": "Perf PRs: prune test dirs in the walk, drop passthru, faster tokenizer",
+  "token_usage": {
+    "input_tokens": 72,
+    "cache_creation_tokens": 115013,
+    "cache_read_tokens": 3515492,
+    "output_tokens": 20478,
+    "api_call_count": 36
+  },
+  "started_at": "2026-12-30T15:54:01.488656-08:00",
+  "completed_at": "2026-12-31T09:34:22.514515-08:00"
+}

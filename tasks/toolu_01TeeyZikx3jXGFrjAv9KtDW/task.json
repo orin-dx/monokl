@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01TeeyZikx3jXGFrjAv9KtDW",
+  "agent_id": "a11c97fd02791259e",
+  "subagent_type": "general-purpose",
+  "task_description": "Security: output sanitizer and blanked results",
+  "token_usage": {
+    "input_tokens": 88,
+    "cache_creation_tokens": 129620,
+    "cache_read_tokens": 4511946,
+    "output_tokens": 31924,
+    "api_call_count": 44
+  },
+  "started_at": "2026-12-30T15:54:38.626566-08:00",
+  "completed_at": "2026-12-31T09:34:23.377889-08:00"
+}

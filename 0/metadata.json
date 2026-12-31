@@ -1,0 +1,173 @@
+{
+  "cli_version": "0.14.2-nightly.202612300615.dfdbf256a",
+  "checkpoint_id": "01MB6JNK33T15AP6SXH0J6B6EQ",
+  "session_id": "5bd0620b-ff9a-4f78-8d5f-5208ce4257e8",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-31T17:34:45.259688Z",
+  "branch": "main",
+  "checkpoints_count": 1,
+  "files_touched": [],
+  "agent": "Claude Code",
+  "model": "claude-sonnet-5-5",
+  "turn_id": "4baeac8801c1",
+  "previous_checkpoint_id": "01MB4NT7ZN4R10J8HYEGWBGRN6",
+  "checkpoint_transcript_start": 33461,
+  "transcript_lines_at_start": 33461,
+  "compact_transcript_start": 2331,
+  "token_usage": {
+    "input_tokens": 6,
+    "cache_creation_tokens": 1087052,
+    "cache_read_tokens": 120110,
+    "output_tokens": 10358,
+    "api_call_count": 3,
+    "subagent_tokens": {
+      "input_tokens": 246,
+      "cache_creation_tokens": 977750,
+      "cache_read_tokens": 13339638,
+      "output_tokens": 101402,
+      "api_call_count": 123
+    },
+    "subagent_tokens_complete": true
+  },
+  "session_token_usage": {
+    "input_tokens": 4050,
+    "cache_creation_tokens": 33099505,
+    "cache_read_tokens": 882977976,
+    "output_tokens": 1528972,
+    "api_call_count": 1830,
+    "subagent_tokens": {
+      "input_tokens": 17554,
+      "cache_creation_tokens": 29363879,
+      "cache_read_tokens": 1203286879,
+      "output_tokens": 5189350,
+      "api_call_count": 8369
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 267,
+    "layers": {
+      "betterleaks": 18,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 38,
+      "credentialed_uri": 0,
+      "entropy": 283,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "claude-skill-toolu_015gXm1oDQ4FhksuCNB37dqo",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "ranger:audit"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "24325bc8e7f4",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 11136,
+        "end": 11137,
+        "entry_ids": [
+          "a9eca2be-3cc2-48f0-b255-29385ce3fe07"
+        ],
+        "tool_use_id": "toolu_015gXm1oDQ4FhksuCNB37dqo"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_015gXm1oDQ4FhksuCNB37dqo"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: ranger:audit",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_01X9ZVQUhi6x35paemiVTLf1",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "workflow-authoring"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "24325bc8e7f4",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 13286,
+        "end": 13287,
+        "entry_ids": [
+          "9547cc49-b4bf-491c-9542-2d17cb57dd9b"
+        ],
+        "tool_use_id": "toolu_01X9ZVQUhi6x35paemiVTLf1"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_01X9ZVQUhi6x35paemiVTLf1"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: workflow-authoring",
+        "default_collapsed": true
+      }
+    }
+  ],
+  "session_metrics": {
+    "turn_count": 14
+  },
+  "summary": {
+    "intent": "Keep monokl (AST-aware code search CLI for agents) shipping and sound: update dependencies and tooling (Rust 1.101, Callisto 0.24, michi 0.12, titon rename), and produce a principal-level, evidence-backed architecture evaluation covering performance, security and multi-language extensibility.",
+    "outcome": "monokl 0.8.0 was released and verified, and six upgrade PRs (#130-#136) are open and mergeable but awaiting CI. The perf and security measurement reports are in, and four agents are running fixes (perf PRs, security robustness, output sanitizer and blanked results, parsers); the architecture evaluation itself has not been synthesized yet.",
+    "learnings": {
+      "repo": [
+        "Perf: the walk dominates on big trees (about 75k entries walked to find 634 files in typescript, 180 of 212 ms) because test dirs are filtered per file instead of pruned; pruning cuts instructions 73-79% with byte-identical output on 150 comparisons.",
+        "Perf: tokenizing candidate blocks costs more than parsing (zod broad: 47 ms vs 32 ms). A single-byte-pass tokenizer saves 8-26%, and dropping passthru search saves 13-60%.",
+        "Perf: skipping the thread pool for small runs is worse (+28%) because each parse still needs its own 256 MiB-stack thread; batch sizes 2-128 make no difference.",
+        "Perf: every text-matching file is fully parsed, owned, tokenized and ranked, then only 8-16 rows print (70-85% of CPU on question and broad queries). Memory follows candidates, not input (403 MB at 100k survivors vs rg 8.8 MB).",
+        "Security: the nesting cap bounds stack use, not work. A 32 KB depth-8000 `(a=(a=...` file takes 52 s and 2.96 GiB to parse, and `--timeout` is only checked between files, so it cannot interrupt a parse, ignore-file compile or blocked open.",
+        "Security: `--timeout 1e19` panics (exit 101) from Instant+Duration overflow, violating the no-panic rule.",
+        "Security: bidi, Unicode Tag and zero-width characters pass through output unescaped (ESC and chars below U+0020 are escaped). Two files with 100k+ matching declarations render `search: []` with totalCount 200000 (cause unknown).",
+        "Security: skipped files (NUL byte, symlinks, ignored) are not counted. A 100k-line .gitignore takes 31.4 s and 1.6 GiB, and a 1 MB query takes 794 MiB.",
+        "Security held up: symlinks are never followed, special files, the 4 MiB cap and 300k siblings are handled, regex is linear time, rows cannot be forged, and there is no subprocess, network, write or unsafe.",
+        "The yanked serde and pin-project-lite lockfile entries were already fixed on main by #131 (c17e6a03); the security agent built at d0f3b4a2, which predates it.",
+        "Docs claim `regex:.` is 1.6x rg, but it was measured at 2.4x on typescript (228 MB vs 97 MB)."
+      ],
+      "code": [],
+      "workflow": [
+        "Use retired instructions (±2%) and min-of-N rather than wall time when the machine is heavily loaded (load 25-133 on 18 cores); `/usr/bin/time -l` is blocked under Seatbelt, so use `proc_pid_rusage`.",
+        "Use per-attempt GitHub Actions endpoints (`/actions/runs/<id>/attempts/N/jobs`); the unversioned jobs endpoint returns the latest attempt and mixes data.",
+        "Ship perf and security fixes as separate small PRs so each effect stays attributable, each with a failing test first.",
+        "Subagent scratch dirs can be wiped when a session is interrupted; reports then rest on recorded outputs and cannot be re-run without rebuilding.",
+        "Treat subagent hand-backs as reports, not user authority; keep the standing rules (Entire trail PRs, resolve findings before pushing, no force-push)."
+      ]
+    },
+    "friction": [
+      "The agent's scratch directory was wiped when the previous session was interrupted, so perf numbers cannot be re-run and rely on recorded outputs.",
+      "Heavy machine load made wall-clock results unreliable, and Seatbelt inflated the syscall share (sys over 90% of CPU on many-file runs).",
+      "The Rust 1.101/MSRV 1.98/parsers agent was stopped without finishing; the perf and security agents were auto-restarted after the previous session ended.",
+      "A GitHub Actions incident blocked CI on PRs #133-#137.",
+      "macOS runner availability remains unproven for #135 (`Test / macos-15-intel` pending).",
+      "The security agent's findings were built on a commit predating #131, so one finding (yanked crates) was stale."
+    ],
+    "open_items": [
+      "Synthesize the principal-level architecture evaluation (verdict-first, options tables, ranked change list, language-extension model, roadmap, findings ledger tagged Reproduced/From reading code/Inferred, Not-verified list) after reading the ADRs and decision log, then publish it as an artifact or docs PR.",
+      "Land the perf PRs (prune test dirs, drop passthru, faster tokenizer) and the security PRs (timeout overflow panic, parser work bound, hard deadline, FIFO open, ignore-file and query-length caps, output sanitizer, blanked-results bug #8).",
+      "Resolve the parsers agent's leaky-test investigation on #137 and PR 2 `deps/parsers` (oxc up to 0.164, ra_ap_syntax up to 0.0.374).",
+      "Prove #135 (macOS job gets a runner), then rebase #130 and #132 via `@dependabot rebase`; merge order #135, #130, #132, #133, #134, then the #136 chain, with the user merging.",
+      "Follow up on #133 docs (README lines 94/142, `docs/architecture/query-and-ranking.md:101`) and the changeset line for redaction; the user may veto the +6 token `totalCount: 0` change.",
+      "Unmeasured: Linux and non-UTF-8 filenames, the symlink-swap race, the thread curve on a pruned walk, Rust beyond fd, the 4 MiB cap and deadline, CRLF correctness of the no-passthru variant, and real profilers.",
+      "Model eval ($2 likely, $8 cap) awaits the user's go-ahead and an API key; also pending are the moon 2.6.10 bump decision, Homebrew tap, and worktree cleanup (31 GB under .claude/worktrees)."
+    ]
+  }
+}
