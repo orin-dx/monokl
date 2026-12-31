@@ -52,7 +52,7 @@ const MIN_PREFIX_LEN: usize = 3;
 /// assert_eq!(name_match_boost(&block, &["merge", "config", "deep", "copy"]), 2.333_333);
 /// ```
 pub fn name_match_boost(block: &CodeBlock, query_terms: &[&str]) -> f64 {
-    let mut name_tokens = block.name.as_deref().map(tokenize_source).unwrap_or_default();
+    let mut name_tokens = block.name.as_deref().map_or_default(tokenize_source);
     name_tokens.sort_unstable();
     name_tokens.dedup();
     if query_terms.is_empty() || name_tokens.is_empty() {
