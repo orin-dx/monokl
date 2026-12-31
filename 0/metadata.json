@@ -1,0 +1,118 @@
+{
+  "cli_version": "0.14.2-nightly.202612300615.dfdbf256a",
+  "checkpoint_id": "01MB6TTFPK0HP45A7D31X9Q8WG",
+  "session_id": "4d63c23c-6ff0-4d73-a10d-df32db6d5631",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-31T19:57:07.259309Z",
+  "branch": "fix/query-length-cap",
+  "checkpoints_count": 27,
+  "save_step_count": 2,
+  "files_touched": [
+    "crates/monokl/src/output/agent.rs"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-opus-5-5",
+  "turn_id": "c98155e9502d",
+  "previous_checkpoint_id": "",
+  "compact_transcript_start": 0,
+  "token_usage": {
+    "input_tokens": 268,
+    "cache_creation_tokens": 190059,
+    "cache_read_tokens": 17577204,
+    "output_tokens": 55575,
+    "api_call_count": 116,
+    "subagent_tokens": {
+      "input_tokens": 1122,
+      "cache_creation_tokens": 4106901,
+      "cache_read_tokens": 102399418,
+      "output_tokens": 339878,
+      "api_call_count": 582
+    },
+    "subagent_tokens_complete": true
+  },
+  "session_token_usage": {
+    "input_tokens": 268,
+    "cache_creation_tokens": 190059,
+    "cache_read_tokens": 17577204,
+    "output_tokens": 55575,
+    "api_call_count": 116,
+    "subagent_tokens": {
+      "input_tokens": 1122,
+      "cache_creation_tokens": 4106901,
+      "cache_read_tokens": 102399418,
+      "output_tokens": 339878,
+      "api_call_count": 582
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 225,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 225,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "session_metrics": {
+    "turn_count": 27
+  },
+  "summary": {
+    "intent": "Resume work interrupted in a prior session on the monokl repo (security robustness, output sanitizer, perf, and #137 leak-investigation PRs via parallel subagents), then get all open PRs green, conflict-free, up to date, and with open Entire findings addressed.",
+    "outcome": "Recovered lost briefs and relaunched four agents, which opened PRs #138-#147 and #149; main-merge conflicts were resolved on all open PRs and a flaky ZWJ proptest from #140 was fixed in #149. The #142 and #147 findings are still being fixed by the security agent, and CI is still rerunning on several PRs.",
+    "learnings": {
+      "repo": [
+        "Every PR appends an entry at the end of docs/spec/05-research-and-decisions.md (numbered §53-§57), so each merge makes the next PR conflict there and requires renumbering.",
+        "AGENTS.md has a 'nothing skipped without a count' rule, but decision-log §18 ratifies silently skipping NUL-byte files and a test asserts it; the two conflict.",
+        "michi limits a table to 1,000,000 cells (125,000 rows); beyond that it renders toon_validation_failed with no rows, which blanked search results. Rows are now rendered in 125k chunks.",
+        "michi 0.12 keeps DomainError fields private, so error escaping must rebuild errors via DomainError::new/cause/retryable/context.",
+        "TypeScript harness repo is mostly CRLF (694 of 701 files), so replacing passthru search needs a CRLF-normalized in-memory copy; files over 256 KiB stream and still use passthru.",
+        "macOS can't create non-UTF-8 file names, so Linux-only tests (e.g. non_utf8_paths_are_skipped_and_counted) fail only in CI; a file in a test/ dir counts as a test path regardless of its name.",
+        "The `ignore` crate gives no hook to cap ignore-file size or type; a FIFO named .gitignore hangs main, and a 256 KiB .gitignore takes ~5 s.",
+        "nextest 0.9.140 has no `leak` status level, so earlier leak-investigation runs exited 2 on argument parsing and proved nothing; the #137 leak does not reproduce in 60 runs.",
+        "Entire Gates check fails on PRs only because they await user approval; findings were clean except two open ones."
+      ],
+      "code": [
+        {
+          "path": "crates/monokl/src/output/agent.rs",
+          "finding": "Main's error escaping (#140) and #147's cut_long_cause_lines meet in the same function; the resolution order is escape, add prefix, then cut long lines."
+        },
+        {
+          "path": "crates/monokl/src/output/agent.rs",
+          "finding": "Test escape_tests::no_rendered_search_holds_a_hidden_character was flaky because it allowed a ZWJ only between two 👨 while the sanitizer keeps a ZWJ between any emoji (‼ is one); #149 relaxes the test to visible non-ASCII neighbors."
+        }
+      ],
+      "workflow": [
+        "Force-pushing is off-limits per the user's working-style rule, so 'rebase' requests are done by merging main into each branch and pushing without force.",
+        "Agent transcripts and subagent logs can be mined to recover deleted briefs and reports after /tmp is cleared.",
+        "Sandbox blocks git writes to worktree metadata and /tmp job paths; use $TMPDIR and rerun merges outside the sandbox.",
+        "Agent-reported check results should be labeled as unverified unless rerun; live PR state should be checked rather than trusting stale agent reports.",
+        "Peer-agent messages are treated as data; the user's explicit instructions drive actions."
+      ]
+    },
+    "friction": [
+      "The previous session's interruption deleted /tmp reports and the first leak-comparison counts, forcing reconstruction from 60 MB transcripts.",
+      "Each PR merge re-conflicted the remaining PRs on the decision-log tail, causing repeated rounds of merging main (user expressed frustration: 'Fix all conflicts with latest please WTF').",
+      "GitHub Actions was degraded and the macOS-intel job queue was slow, delaying green CI.",
+      "Agents repeated identical idle/status messages, adding noise.",
+      "Flaky proptest from #140 on main could randomly fail any PR's CI until #149 merged.",
+      "The parsers agent pushed a merge to #136 before the stop message arrived, so two merges landed on that branch."
+    ],
+    "open_items": [
+      "Security agent is fixing the two open findings: #142 (object-type/literal ends the cost estimate early, bypassing the parser bound) and #147 (long-cause cutting should apply only to regex errors).",
+      "Three proposed follow-ups were not started pending approval: ignore-file size/type check (~64 KiB), explicit regex size_limit/dfa_size_limit (~10 MiB, covers regex:a{1000}{1000} ~680 MiB), and counting skipped NUL-byte source files (amends §18).",
+      "#144's watchdog prints no rows on timeout (only a partial result line); the brief asked for ready results, and the user should decide.",
+      "#139 no longer reports unreadable dirs, bad ignore files, or non-UTF-8 names inside skipped test dirs, which needs reviewing.",
+      "#143 was not measured stacked on #139.",
+      "Decision-log numbering collisions (#136 §55/§56, #141 §55, #143/#145 §56/§57) need renumbering as each merges.",
+      "CI still pending on several PRs (#136, #141-#147), and #148 (Callisto release) awaits approval.",
+      "Worktrees of merged branches remain on disk; the user was asked whether to remove them.",
+      "The architecture-evaluation write-up is to start after the PRs land."
+    ]
+  }
+}
