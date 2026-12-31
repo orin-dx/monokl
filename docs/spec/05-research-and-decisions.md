@@ -714,16 +714,28 @@ Two changes, each with its own reason, shipped together because the second remov
 - **Harness** (`just rg-compare`): every set equals main's (identifiers 59/59, questions 17/18, members 15/16, Rust fd 22/24, held-out 32/33 and 22/22, held-out Rust 35/36, react-hook-form 14/14), and `scripts/agent-cost.py` answerable in one turn is 206 of 222, as before.
 - **Left open.** A reader that wants the raw score has no way to get it. Whether a model uses `relevance` is not measured; the study counted tokens, not behavior.
 
-## 53. The Rust pin is 1.101.0 and the MSRV is 1.98 (2026-12-30)
+## 53. michi 0.12.0: an empty result prints `totalCount: 0`; credential-shaped error text is redacted (2026-12-30)
+
+- **Decision.** `michi-core` moves from 0.10.0 to 0.12.0. Search rows, the `truncated` block, hints and the `help` line do not change. Nothing from the 0.11 and 0.12 additions is adopted: no `budget:` or `provenance:` block, no `AgentResponse::error` (errors stay on stderr as text), no JSON or MCP output.
+- **What changes on the wire.**
+  - An empty result prints `search: []`, then `totalCount: 0`, then the `help` lines. michi 0.11 has one empty list for every response, so there is no way to leave the line out short of writing the empty case by hand, which AGENTS.md rules out.
+  - Error text goes through michi's wider redaction: `token=...`, `password: ...`, `Authorization: Bearer ...` and URL userinfo become `[REDACTED]`. A path argument such as `./token=abc` prints as `./token=[REDACTED]`. A path is the only user text in a monokl error.
+- **Measured.** 305 queries on the harness repositories (every question and its answer symbol, plus 5 edge cases), old binary from main against the new one, default flags: 304 are byte-identical in stdout, stderr and exit code. The one that differs is an empty result, +14 bytes and +6 `o200k_base` tokens (52 to 58, +11.5% of that response). No harness query is empty, so the 222 harness outputs are unchanged and the harness holds: identifiers 59/59, questions 17/18, members 15/16, Rust fd 22/24, held-out 32/33, 22/22 and 35/36, react-hook-form 14/14, answerable in one turn 206/222.
+- **Why accept it.** The cost is 6 tokens on an answer that already says nothing matched, and the explicit zero tells a reader the list was not dropped. The alternative, a hand-written empty state, would be the one place monokl does not use michi's rendering.
+- **Code removed.** `render_search` no longer guards `total_count` with `truncated`: michi prints `totalCount` only when the total exceeds the rows shown, or is 0 for an empty list, so passing the total always gives the same output.
+- **Scripts.** `rg-compare.py` and `agent-cost.py` already read only the indented lines under the `search[N]` header, so the new column-0 line changes nothing for them.
+- **Not adopted.** `BudgetSummary` and `ProvenanceBlock` (about 66 tokens a response, see 51); the JSON error envelope and the schema for `AgentResponse` (monokl prints text).
+
+## 54. The Rust pin is 1.101.0 and the MSRV is 1.98 (2026-12-30)
 
 - **Decision.** `.prototools` pins Rust 1.101.0, and `rust-version` is 1.98. CI's MSRV job reads `rust-version`, so it checks 1.98 with no other edit.
 - **Why 1.98.** The next OXC (0.159) and `ra_ap_syntax` (0.0.363) releases need it, and the owner approved the raise. The raise is its own change so a regression from the toolchain is separate from one from the parsers.
 - **Lints that moved.** Clippy reads `rust-version`, so the raise turned on `map_unwrap_or`'s `map_or_default` suggestion (`rank/boost.rs`). Cargo 1.101 warns on unused `[workspace.package]` fields, so `version` and `keywords` left the table; no crate inherits them. Clippy 1.98 flags `float_cmp` on `assert_eq!` of two `f64`s where 1.101 does not, so `readme_defaults` compares `to_bits()`, which passes on both.
 - **Checked.** `cargo clippy --workspace --all-targets` with and without default features is clean on 1.98 and 1.101.0, and `cargo +1.98 check --workspace --all-targets --all-features --locked` passes.
 
-## 54. OXC 0.164 and `ra_ap_syntax` 0.0.374 (2026-12-30)
+## 55. OXC 0.164 and `ra_ap_syntax` 0.0.374 (2026-12-30)
 
-- **Decision.** `oxc_allocator`, `oxc_ast`, `oxc_parser` and `oxc_span` go from 0.152 to 0.164, and `ra_ap_syntax` from 0.0.349 to 0.0.374. Both need Rust 1.98, which is the MSRV since entry 53.
+- **Decision.** `oxc_allocator`, `oxc_ast`, `oxc_parser` and `oxc_span` go from 0.152 to 0.164, and `ra_ap_syntax` from 0.0.349 to 0.0.374. Both need Rust 1.98, which is the MSRV since entry 54.
 - **OXC API changes the analyzer follows.**
   - `ObjectPropertyKind` gained `MethodProperty(ObjectMethodProperty)`, and `ObjectProperty` lost `kind` and `method`. A method, getter or setter is its own variant now, so `object_method_block` takes it and `object_property_block` only sees `key: value` properties.
   - `PropertyKey::name()` returns `StaticPropertyName`, which can hold a lone surrogate. `key_name` converts it to UTF-8 and gives `None` when it cannot, so such a member has no name. The same goes for a `declare module "..."` name (`StringLiteral::value` is a `JSStr` now). The old API gave a name there; which one was not checked. No fixture or harness file has such a name.
