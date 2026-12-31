@@ -1313,6 +1313,37 @@ mod walk_tests {
     }
 }
 
+/// The most chars of one line of an error's cause that are shown. A regex error quotes its whole pattern, twice with
+/// the line that points at the fault, so a long pattern would fill the output with itself.
+const MAX_CAUSE_LINE_CHARS: usize = 256;
+
+/// Cuts each line of each cause to [`MAX_CAUSE_LINE_CHARS`], and says in one hint how much was cut. The line that
+/// names the fault is short, so it survives.
+fn cut_long_cause_lines(mut domain_err: michi::DomainError) -> michi::DomainError {
+    let (mut removed, mut original) = (0, 0);
+    for cause in &mut domain_err.causes {
+        let lines: Vec<String> = cause
+            .split('\n')
+            .map(|line| {
+                let cut = michi::truncate(line, MAX_CAUSE_LINE_CHARS);
+                if cut.was_truncated() {
+                    removed += cut.removed;
+                    original += cut.original_chars;
+                }
+                cut.content
+            })
+            .collect();
+        *cause = lines.join("\n");
+    }
+    if removed > 0 {
+        domain_err = domain_err.hint(format!(
+            "cut {removed} of {original} chars from cause lines longer than {MAX_CAUSE_LINE_CHARS}; shorten the query to \
+             see the rest"
+        ));
+    }
+    domain_err
+}
+
 /// Converts an error into a [`michi::DomainError`] for agent output.
 pub trait ToDomainError {
     /// Returns a short `snake_case` code that is distinct for each error kind.
@@ -1330,6 +1361,7 @@ impl ToDomainError for MonoklError {
             MonoklError::RegexBuild(_) => "regex_build",
             MonoklError::NonUtf8Path { .. } => "non_utf8_path",
             MonoklError::TooManyTerms { .. } => "too_many_terms",
+            MonoklError::QueryTooLong { .. } => "query_too_long",
         }
     }
 
@@ -1337,9 +1369,10 @@ impl ToDomainError for MonoklError {
         use michi::ErrorCode;
 
         let code = match self {
-            MonoklError::RegexBuild(_) | MonoklError::NonUtf8Path { .. } | MonoklError::TooManyTerms { .. } => {
-                ErrorCode::InvalidInput
-            }
+            MonoklError::RegexBuild(_)
+            | MonoklError::NonUtf8Path { .. }
+            | MonoklError::TooManyTerms { .. }
+            | MonoklError::QueryTooLong { .. } => ErrorCode::InvalidInput,
             MonoklError::Io(err) => io_error_code(err.io_kind()),
             MonoklError::Walk { source, .. } => walk_error_code(source),
         };
@@ -1347,10 +1380,14 @@ impl ToDomainError for MonoklError {
         let mut domain_err = michi::DomainError::from_error_with_causes(code, self).retryable(false);
         // Prefixed after from_error_with_causes, which compares each cause against the unprefixed message to skip repeats.
         domain_err.message = format!("{}: {}", self.monokl_code(), domain_err.message);
+        domain_err = cut_long_cause_lines(domain_err);
 
         domain_err = match self {
             MonoklError::TooManyTerms { count, limit } => {
                 domain_err.hint(format!("you supplied {count} terms; the limit is {limit}"))
+            }
+            MonoklError::QueryTooLong { bytes, limit } => {
+                domain_err.hint(format!("your query is {bytes} bytes; the limit is {limit}"))
             }
             MonoklError::Io(_)
             | MonoklError::Walk { .. }
@@ -1374,14 +1411,15 @@ mod error_tests {
             grep_regex::RegexMatcherBuilder::new().build("(").unwrap_err().into(),
             MonoklError::NonUtf8Path { path: std::path::PathBuf::from("/bad") },
             MonoklError::TooManyTerms { count: 1, limit: 1 },
+            MonoklError::QueryTooLong { bytes: 2, limit: 1 },
         ];
-        assert_eq!(errs.len(), 4);
+        assert_eq!(errs.len(), 5);
         let codes: Vec<&str> = errs.iter().map(ToDomainError::monokl_code).collect();
-        assert_eq!(codes, vec!["walk", "regex_build", "non_utf8_path", "too_many_terms"]);
+        assert_eq!(codes, vec!["walk", "regex_build", "non_utf8_path", "too_many_terms", "query_too_long"]);
         let mut dedup = codes.clone();
         dedup.sort_unstable();
         dedup.dedup();
-        assert_eq!(dedup.len(), 4, "all monokl_code() values must be distinct");
+        assert_eq!(dedup.len(), 5, "all monokl_code() values must be distinct");
         for c in &codes {
             assert!(!c.is_empty() && !c.contains(' '), "code must be non-empty with no whitespace: {c:?}");
         }
@@ -1472,6 +1510,38 @@ mod error_tests {
             domain_err.hints
         );
         assert!(domain_err.recovery.is_none(), "search has no maxTerms flag to recover with");
+    }
+
+    #[test]
+    fn query_too_long_enrichment() {
+        let domain_err = MonoklError::QueryTooLong { bytes: 5000, limit: 4096 }.to_domain_error();
+        assert_eq!(domain_err.code, michi::ErrorCode::InvalidInput);
+        assert_eq!(domain_err.message, "query_too_long: query is too long: 5000 bytes > 4096");
+        let hints: Vec<&str> = domain_err.hints.iter().map(michi::Hint::as_str).collect();
+        assert_eq!(hints, ["your query is 5000 bytes; the limit is 4096"]);
+    }
+
+    #[test]
+    fn a_long_pattern_in_a_regex_error_is_cut_and_the_fault_is_kept() {
+        let pattern = "(".repeat(1000);
+        let err: MonoklError = grep_regex::RegexMatcherBuilder::new().build(&pattern).unwrap_err().into();
+        let domain_err = err.to_domain_error();
+        let cause = domain_err.causes.first().unwrap();
+        assert!(cause.lines().all(|line| line.chars().count() <= MAX_CAUSE_LINE_CHARS), "got: {cause}");
+        assert_eq!(cause.lines().last(), Some("error: unclosed group"));
+        let hints: Vec<&str> = domain_err.hints.iter().map(michi::Hint::as_str).collect();
+        assert_eq!(
+            hints,
+            ["cut 1504 of 2014 chars from cause lines longer than 256; shorten the query to see the rest"]
+        );
+    }
+
+    #[test]
+    fn a_short_regex_error_is_shown_whole() {
+        let err: MonoklError = grep_regex::RegexMatcherBuilder::new().build("(").unwrap_err().into();
+        let domain_err = err.to_domain_error();
+        assert_eq!(domain_err.causes, ["regex parse error:\n    (?:()\n    ^\nerror: unclosed group"]);
+        assert!(domain_err.hints.is_empty(), "got: {:?}", domain_err.hints);
     }
 
     #[test]

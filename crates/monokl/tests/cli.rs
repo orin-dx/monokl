@@ -100,6 +100,19 @@ fn a_query_that_matches_no_file_of_a_populated_tree_exits_zero_with_the_empty_re
 }
 
 #[test]
+fn a_query_over_the_length_limit_fails_with_a_structured_error() {
+    let long = "a".repeat(4097);
+    let output = monokl(&["search", &long, "."]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(
+        stderr(&output),
+        "error: invalid_input\nmessage: \"query_too_long: query is too long: 4097 bytes > 4096\"\nexit_code: 1\n\
+         help[1]: your query is 4097 bytes; the limit is 4096\n"
+    );
+}
+
+#[test]
 fn an_invalid_regex_fails_with_a_structured_error() {
     let output = monokl(&["search", "regex:(", "."]);
     assert_eq!(output.status.code(), Some(1));
