@@ -1,11 +1,11 @@
 rust = "1.100.0"
 moon = "2.4.5"
-callisto = "0.22.0"
+callisto = "0.24.0"
 
 [plugins]
 # No moon entry: proto installs moon from its built-in plugin, and the old moonrepo/moon source URL returns 404.
-# Pinned to the callisto@0.22.0 commit; bump it with the version above.
-callisto = "source:https://raw.githubusercontent.com/orin-dx/callisto/9234c02c00f65c7b742da4f4dd8b9fdbfbb0215a/proto/callisto.toml"
+# Pinned to the callisto@0.24.0 commit; bump it with the version above.
+callisto = "source:https://raw.githubusercontent.com/orin-dx/callisto/f52905b688b3fc29e4751d8dd026107d6fccb56e/proto/callisto.toml"
 
 [settings]
 auto-install = true
