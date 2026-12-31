@@ -867,8 +867,26 @@ fn help_ties_min_score_to_the_relevance_column() {
 }
 
 #[test]
+fn a_timeout_too_long_to_be_a_deadline_never_expires_and_does_not_panic() {
+    for huge in ["1e19", "18446744073.709553", "1.8e19"] {
+        let output = monokl(&["search", "format", ".", "--timeout", huge]);
+        assert_eq!(output.status.code(), Some(0), "{huge}: {}", stderr(&output));
+        assert!(stdout(&output).starts_with("search[3]"), "{huge}: {}", stdout(&output));
+        assert!(!stdout(&output).contains("partial result"), "{huge}: {}", stdout(&output));
+        assert_eq!(stderr(&output), "", "{huge}");
+    }
+}
+
+#[test]
+fn a_negative_zero_timeout_means_no_limit() {
+    let output = monokl(&["search", "format", ".", "--timeout=-0"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(stdout(&output).starts_with("search[3]"), "{}", stdout(&output));
+}
+
+#[test]
 fn a_timeout_that_is_not_a_number_of_seconds_is_a_usage_error() {
-    for bad in ["soon", "-1", "NaN", "inf"] {
+    for bad in ["soon", "-1", "NaN", "inf", "1e300", "1e20", ""] {
         let output = monokl(&["search", "format", ".", "--timeout", bad]);
         assert_eq!(output.status.code(), Some(2), "{bad}: {}", stderr(&output));
     }
