@@ -714,7 +714,19 @@ Two changes, each with its own reason, shipped together because the second remov
 - **Harness** (`just rg-compare`): every set equals main's (identifiers 59/59, questions 17/18, members 15/16, Rust fd 22/24, held-out 32/33 and 22/22, held-out Rust 35/36, react-hook-form 14/14), and `scripts/agent-cost.py` answerable in one turn is 206 of 222, as before.
 - **Left open.** A reader that wants the raw score has no way to get it. Whether a model uses `relevance` is not measured; the study counted tokens, not behavior.
 
-## 53. Invisible and control characters print as `\u{XXXX}` escapes (2026-12-31)
+## 53. michi 0.12.0: an empty result prints `totalCount: 0`; credential-shaped error text is redacted (2026-12-30)
+
+- **Decision.** `michi-core` moves from 0.10.0 to 0.12.0. Search rows, the `truncated` block, hints and the `help` line do not change. Nothing from the 0.11 and 0.12 additions is adopted: no `budget:` or `provenance:` block, no `AgentResponse::error` (errors stay on stderr as text), no JSON or MCP output.
+- **What changes on the wire.**
+  - An empty result prints `search: []`, then `totalCount: 0`, then the `help` lines. michi 0.11 has one empty list for every response, so there is no way to leave the line out short of writing the empty case by hand, which AGENTS.md rules out.
+  - Error text goes through michi's wider redaction: `token=...`, `password: ...`, `Authorization: Bearer ...` and URL userinfo become `[REDACTED]`. A path argument such as `./token=abc` prints as `./token=[REDACTED]`. A path is the only user text in a monokl error.
+- **Measured.** 305 queries on the harness repositories (every question and its answer symbol, plus 5 edge cases), old binary from main against the new one, default flags: 304 are byte-identical in stdout, stderr and exit code. The one that differs is an empty result, +14 bytes and +6 `o200k_base` tokens (52 to 58, +11.5% of that response). No harness query is empty, so the 222 harness outputs are unchanged and the harness holds: identifiers 59/59, questions 17/18, members 15/16, Rust fd 22/24, held-out 32/33, 22/22 and 35/36, react-hook-form 14/14, answerable in one turn 206/222.
+- **Why accept it.** The cost is 6 tokens on an answer that already says nothing matched, and the explicit zero tells a reader the list was not dropped. The alternative, a hand-written empty state, would be the one place monokl does not use michi's rendering.
+- **Code removed.** `render_search` no longer guards `total_count` with `truncated`: michi prints `totalCount` only when the total exceeds the rows shown, or is 0 for an empty list, so passing the total always gives the same output.
+- **Scripts.** `rg-compare.py` and `agent-cost.py` already read only the indented lines under the `search[N]` header, so the new column-0 line changes nothing for them.
+- **Not adopted.** `BudgetSummary` and `ProvenanceBlock` (about 66 tokens a response, see 51); the JSON error envelope and the schema for `AgentResponse` (monokl prints text).
+
+## 54. Invisible and control characters print as `\u{XXXX}` escapes (2026-12-31)
 
 - **Decision.** Every text cell of a search row, every diagnostic hint line and every error message and cause goes through `output::sanitize::escape` before michi renders it. A character it flags prints as `\u{XXXX}` (lowercase hex, at least four digits), and the output's last hint counts them: `N invisible or control characters are shown as \u{XXXX} escapes`. Rows go through `text_cell`, the one constructor of a text cell in `output/agent.rs`, so `search_row_texts` (what the budget measures) and `render_search` (what prints) escape the same way.
 - **Why.** michi escapes U+0000 to U+001F and nothing else. A security review printed a 55-character instruction written in Unicode Tag characters whole in a snippet and in a file name, and passed bidi overrides, zero-width characters, U+2028/2029 and the C1 controls U+009B (CSI) and U+009D (OSC) through as raw UTF-8.
@@ -725,7 +737,7 @@ Two changes, each with its own reason, shipped together because the second remov
   - *Soft hyphen, no-break and ideographic spaces, combining marks.* Visible text or spacing, not a channel.
 - **Before michi, not after.** Escaping the rendered text would be one pass over everything, but it puts a bare `\` into an unquoted cell and an unknown `\u{` escape inside a quoted one, which is not valid TOON. Escaping the cell text lets michi quote it (`"bidi\\u{202e}st.ts"`), so a TOON reader decodes it to the visible escape. The cost: michi's cell cut can end inside an escape.
 - **Not in michi.** michi 0.10 and 0.12 have no hook for this. Upstream `escape_value` would cover every Orin DX tool; left for a michi change.
-- **Errors.** Escaped after `from_error_with_causes`, which compares causes against the message to skip repeats, so the count is what prints.
+- **Errors.** Escaped after `from_error_with_causes`, which redacts and compares causes against the message to skip repeats, so the count is what prints. michi 0.12 keeps the fields private, so `to_domain_error` rebuilds the error from the escaped message and causes with `DomainError::new` and `cause`.
 - **Rejected.** *Drop the characters.* Hides that the file held them. *Escape all of general category Cf.* Includes U+00AD and the Arabic number signs, which are visible. *Escape every non-ASCII character.* Breaks CJK identifiers and strings.
 - **Harness.** No harness query holds a flagged character, so the output of the 222 queries is byte-identical.
 

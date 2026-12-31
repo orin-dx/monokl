@@ -125,11 +125,11 @@ pub fn apply_budget(
 
     let outcome = TruncationOutcome::new(kept, total_before);
     SearchResponse {
-        total_blocks_before_truncation: outcome.total_before,
+        total_blocks_before_truncation: outcome.total_before(),
         blocks_cut_by_relevance,
         offset: budget.offset,
         truncated: outcome.truncated(),
-        results: outcome.kept,
+        results: outcome.into_kept(),
         top_score,
         diagnostics,
     }
