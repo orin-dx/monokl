@@ -713,3 +713,19 @@ Two changes, each with its own reason, shipped together because the second remov
   Over the 222 queries, tokens fall from 118,601 to 107,918 in total (9.0%), the median from 448.5 to 405.5 (9.6%) and the p90 from 1,120 to 1,033 (7.8%). Bytes fall less: 385,471 to 367,483 in total (4.7%), the median 1,460.5 to 1,392, the p90 3,623 to 3,434. The digits of a 6-decimal float tokenize badly, so bytes understate the saving, as the study found.
 - **Harness** (`just rg-compare`): every set equals main's (identifiers 59/59, questions 17/18, members 15/16, Rust fd 22/24, held-out 32/33 and 22/22, held-out Rust 35/36, react-hook-form 14/14), and `scripts/agent-cost.py` answerable in one turn is 206 of 222, as before.
 - **Left open.** A reader that wants the raw score has no way to get it. Whether a model uses `relevance` is not measured; the study counted tokens, not behavior.
+
+## 53. Invisible and control characters print as `\u{XXXX}` escapes (2026-12-31)
+
+- **Decision.** Every text cell of a search row, every diagnostic hint line and every error message and cause goes through `output::sanitize::escape` before michi renders it. A character it flags prints as `\u{XXXX}` (lowercase hex, at least four digits), and the output's last hint counts them: `N invisible or control characters are shown as \u{XXXX} escapes`. Rows go through `text_cell`, the one constructor of a text cell in `output/agent.rs`, so `search_row_texts` (what the budget measures) and `render_search` (what prints) escape the same way.
+- **Why.** michi escapes U+0000 to U+001F and nothing else. A security review printed a 55-character instruction written in Unicode Tag characters whole in a snippet and in a file name, and passed bidi overrides, zero-width characters, U+2028/2029 and the C1 controls U+009B (CSI) and U+009D (OSC) through as raw UTF-8.
+- **Escaped.** U+007F to U+009F (DEL and C1); U+061C, U+180E, U+200B to U+200F, U+2060 to U+206F, U+FEFF, U+FFF9 to U+FFFB (zero-width and format); U+2028 to U+202E (separators, embeddings, overrides) and U+2066 to U+2069 (isolates, inside the U+2060 range); U+E0000 to U+E007F (Tags) and U+E0100 to U+E01EF (supplementary variation selectors, which can carry a byte each).
+- **Kept.**
+  - *Zero-width joiner between two emoji.* It is how a family, a profession or a rainbow flag is written, and escaping it would break legitimate emoji in strings. "Emoji" is a superset of Extended_Pictographic plus U+FE0F; a joiner next to a non-emoji symbol shows no difference. Anywhere else (between letters, at either end, doubled) it is escaped: invisible and meaningless to an agent.
+  - *BMP variation selectors U+FE00 to U+FE0F.* U+FE0F gives a symbol its emoji form; one selector carries no hidden text.
+  - *Soft hyphen, no-break and ideographic spaces, combining marks.* Visible text or spacing, not a channel.
+- **Before michi, not after.** Escaping the rendered text would be one pass over everything, but it puts a bare `\` into an unquoted cell and an unknown `\u{` escape inside a quoted one, which is not valid TOON. Escaping the cell text lets michi quote it (`"bidi\\u{202e}st.ts"`), so a TOON reader decodes it to the visible escape. The cost: michi's cell cut can end inside an escape.
+- **Not in michi.** michi 0.10 and 0.12 have no hook for this. Upstream `escape_value` would cover every Orin DX tool; left for a michi change.
+- **Errors.** Escaped after `from_error_with_causes`, which compares causes against the message to skip repeats, so the count is what prints.
+- **Rejected.** *Drop the characters.* Hides that the file held them. *Escape all of general category Cf.* Includes U+00AD and the Arabic number signs, which are visible. *Escape every non-ASCII character.* Breaks CJK identifiers and strings.
+- **Harness.** No harness query holds a flagged character, so the output of the 222 queries is byte-identical.
+
