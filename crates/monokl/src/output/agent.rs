@@ -1415,7 +1415,15 @@ impl ToDomainError for MonoklError {
         }
         // Prefixed last, so the comparison above ran against the unprefixed message.
         domain_err = domain_err.retryable(false).context(self.monokl_code());
-        domain_err = cut_long_cause_lines(&domain_err);
+        // Only a regex error quotes the query in its causes; any other cause is cut by nothing the query controls.
+        domain_err = match self {
+            MonoklError::RegexBuild(_) => cut_long_cause_lines(&domain_err),
+            MonoklError::Io(_)
+            | MonoklError::Walk { .. }
+            | MonoklError::NonUtf8Path { .. }
+            | MonoklError::TooManyTerms { .. }
+            | MonoklError::QueryTooLong { .. } => domain_err,
+        };
 
         domain_err = match self {
             MonoklError::TooManyTerms { count, limit } => {
@@ -1586,6 +1594,23 @@ mod error_tests {
         assert_eq!(
             hints,
             ["cut 1504 of 2014 chars from cause lines longer than 256; shorten the query to see the rest"]
+        );
+    }
+
+    #[test]
+    fn a_long_path_in_a_walk_error_is_not_cut() {
+        let long = format!("/{}", "d".repeat(1000));
+        let source = ignore::Error::WithPath {
+            path: std::path::PathBuf::from(&long),
+            err: Box::new(ignore::Error::Io(std::io::Error::from(std::io::ErrorKind::PermissionDenied))),
+        };
+        let domain_err = MonoklError::Walk { path: Utf8PathBuf::from("/x"), source }.to_domain_error();
+        assert_eq!(domain_err.causes().len(), 1);
+        assert!(domain_err.causes()[0].starts_with(&long), "got: {:?}", domain_err.causes());
+        assert!(
+            domain_err.hints().iter().all(|hint| !hint.as_str().contains("shorten the query")),
+            "got: {:?}",
+            domain_err.hints()
         );
     }
 

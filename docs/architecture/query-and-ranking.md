@@ -134,5 +134,5 @@ Resolved findings, kept so they are not reopened:
 5. **#16 — the query is at most 4096 bytes** (`MAX_QUERY_BYTES`), checked in the pipeline before parsing, so `--exact`
    queries are bounded too. A longer one fails with `MonoklError::QueryTooLong { bytes, limit }`, a sibling of
    `TooManyTerms`. A 1 MB word cost 794 MiB to compile, and a regex error quoted the whole pattern; the output layer also
-   cuts each line of an error's causes to 256 chars and says how much it cut in a hint. Regex program size is still
+   cuts each line of a regex error's causes to 256 chars and says how much it cut in a hint. Regex program size is still
    bounded only by the regex crate's 100 MiB limit (`a{1000}{1000}` is 13 bytes).
