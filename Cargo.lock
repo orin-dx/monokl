@@ -719,6 +719,7 @@ dependencies = [
  "grep-regex",
  "grep-searcher",
  "ignore",
+ "libc",
  "michi-core",
  "oxc_allocator",
  "oxc_ast",

@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 use std::fs::File;
-use std::io;
+use std::io::{self, Read};
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
@@ -342,9 +342,12 @@ struct Source {
     lossy: bool,
 }
 
-/// Reads `path`, replacing each invalid UTF-8 sequence with U+FFFD so the file is still searched and extracted.
+/// Reads `path` if it is a regular file, opened as text search opens one, replacing each invalid UTF-8 sequence with
+/// U+FFFD so the file is still searched and extracted.
 fn read_source(path: &Utf8Path) -> io::Result<Source> {
-    Ok(source_from_bytes(std::fs::read(path)?))
+    let mut bytes = Vec::new();
+    open_file(path)?.read_to_end(&mut bytes)?;
+    Ok(source_from_bytes(bytes))
 }
 
 /// `bytes` as text, replacing each invalid UTF-8 sequence with U+FFFD. Valid text is not copied.
@@ -1685,6 +1688,41 @@ class Foo {
             summary(&result.diagnostics),
             [(DiagnosticKind::Degraded, Some(root.join("a.ts").as_str()), message)]
         );
+    }
+
+    #[test]
+    fn a_source_that_became_a_fifo_is_refused_without_blocking() {
+        let (_dir, root) = tree(&[]);
+        let err = crate::file_io::tests::open_within_seconds(read_source, &crate::file_io::tests::fifo(&root)).err();
+        assert_eq!(err.map(|err| err.to_string()).as_deref(), Some("not a regular file"));
+    }
+
+    #[test]
+    fn a_file_replaced_by_a_fifo_after_the_walk_is_reported_unreadable_and_the_search_finishes() {
+        let (dir, root) = tree(&[("a.ts", "alpha\n"), ("b.ts", "alpha\n")]);
+        let (sent, received) = std::sync::mpsc::channel();
+        let searched = root.clone();
+        std::thread::spawn(move || {
+            // The walk saw a regular file; by the time it is opened a FIFO with no writer stands in its place.
+            let open = |path: &Utf8Path| {
+                if path.file_name() == Some("a.ts") {
+                    std::fs::remove_file(path)?;
+                    let made = std::process::Command::new("mkfifo").arg(path).status()?;
+                    assert!(made.success());
+                }
+                open_file(path)
+            };
+            let seams = FileSeams { open: &open, read: &read_source, retain_bytes: RETAINED_SOURCE_BYTES };
+            let request = request(&searched, "alpha");
+            sent.send(search_reading(&whole_file_registry(), &request, DEFAULT_MAX_FILES, None, &seams)).unwrap();
+        });
+        let result = received.recv_timeout(Duration::from_secs(5)).expect("the search blocked").unwrap();
+        assert_eq!(files(&result, &root), ["b.ts"]);
+        assert_eq!(
+            summary(&result.diagnostics),
+            [(DiagnosticKind::Skipped, Some(root.join("a.ts").as_str()), "file could not be read")]
+        );
+        drop(dir);
     }
 
     #[test]

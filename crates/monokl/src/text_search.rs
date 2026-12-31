@@ -20,6 +20,7 @@ use rustc_hash::FxHashMap;
 
 use crate::analysis::lang::is_test_path;
 use crate::error::{MonoklError, Result};
+use crate::file_io::open_regular;
 use crate::types::LineHit;
 
 /// How many files each thread searches per batch. A batch ends in a wait for its slowest file, so a small batch costs
@@ -273,8 +274,9 @@ pub(crate) struct FileAccess<'a> {
     pub(crate) retention: Option<&'a Retention>,
 }
 
+/// How a search opens a file: only a regular one, without blocking or following a symlink (see [`open_regular`]).
 pub(crate) fn open_file(path: &Utf8Path) -> io::Result<File> {
-    File::open(path)
+    open_regular(path)
 }
 
 /// [`search_files`] with the number of files searched before their outcomes are folded into the result. The result does
