@@ -122,11 +122,11 @@ pub fn search(registry: &AnalyzerRegistry, request: &SearchRequest<'_>) -> Resul
 /// [`search`] that stops after `timeout` and returns what it has, or runs to completion when `timeout` is `None`.
 ///
 /// The clock starts when the call does. It is checked between files while text search runs and between batches of files
-/// while the matching files are analyzed. Both stages always finish their first batch, so even a zero timeout returns
-/// the best blocks of the first files reached. A search that stopped early carries one `Warning` diagnostic with no path
-/// saying how many of how many files were reached, so a partial result is never mistaken for a complete one. Partial
-/// results are the only output that can differ between runs: which files are reached depends on speed. A `-term`
-/// exclusion applies only to files text search reached.
+/// while the matching files are analyzed. A `timeout` too long to add to the clock never expires. Both stages always
+/// finish their first batch, so even a zero timeout returns the best blocks of the first files reached. A search that
+/// stopped early carries one `Warning` diagnostic with no path saying how many of how many files were reached, so a
+/// partial result is never mistaken for a complete one. Partial results are the only output that can differ between
+/// runs: which files are reached depends on speed. A `-term` exclusion applies only to files text search reached.
 ///
 /// Bounds: text search reads at most [`MAX_FILE_BYTES`] per file, and analysis reads no file larger than that either;
 /// an oversize file is not read and is reported as one grouped `Skipped` diagnostic. A matching file of at most
@@ -193,7 +193,8 @@ fn search_reading(
     timeout: Option<Duration>,
     seams: &FileSeams<'_>,
 ) -> Result<SearchResult> {
-    let deadline = timeout.map(|timeout| Instant::now() + timeout);
+    // A timeout too long for the clock to represent never expires, so it is no deadline rather than an overflow panic.
+    let deadline = timeout.and_then(|timeout| Instant::now().checked_add(timeout));
     let SearchRequest { root, query, exact, allow_tests, respect_ignore_files, language } = *request;
     if let Some(language) = language
         && !registry.handles(language)
@@ -2132,6 +2133,16 @@ class Foo {
         assert_eq!(files(&timed, &root), files(&untimed, &root));
         assert_eq!(files(&timed, &root).len(), 100);
         assert!(timed.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn a_timeout_too_long_to_add_to_the_clock_is_no_deadline() {
+        let (_dir, root) = tree_of(&numbered_files(3));
+        for timeout in [Duration::MAX, Duration::from_secs(u64::MAX / 2), Duration::from_secs(i64::MAX as u64)] {
+            let result = search_with_timeout(&whole_file_registry(), &request(&root, "alpha"), Some(timeout)).unwrap();
+            assert_eq!(files(&result, &root).len(), 3);
+            assert!(result.diagnostics.is_empty());
+        }
     }
 
     #[test]

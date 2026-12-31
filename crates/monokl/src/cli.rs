@@ -314,7 +314,7 @@ impl Watchdog {
 
 /// The deadline `--timeout` asks for; `0` asks for none.
 fn timeout(args: &SearchArgs) -> Option<Duration> {
-    (args.timeout > 0.0).then(|| Duration::from_secs_f64(args.timeout))
+    Duration::try_from_secs_f64(args.timeout).ok().filter(|_| args.timeout > 0.0)
 }
 
 fn budget_and_view(args: &SearchArgs) -> (Budget, SearchView) {
@@ -336,7 +336,7 @@ fn relativize(path: &mut Utf8PathBuf, base: &Utf8PathBuf) {
 }
 
 fn error_text(error: &MonoklError) -> String {
-    error.to_domain_error().render()
+    error.to_domain_error().render(michi::OutputFormat::Text)
 }
 
 #[cfg(test)]
@@ -406,7 +406,7 @@ mod tests {
             render_diagnostics_only(&args, vec![Diagnostic { kind: DiagnosticKind::Warning, path: None, message }]);
         assert_eq!(
             text,
-            "search: []\nhelp[2]: \"partial result: 0.5 s timeout expired and the search was still running 5 s later, so it \
+            "search: []\ntotalCount: 0\nhelp[2]: \"partial result: 0.5 s timeout expired and the search was still running 5 s later, so it \
              was stopped and none of what it found is shown; a file it was reading or parsing did not return\",\"only \
              declarations and the members of their classes, objects, impls and traits are searched; for text in tests, \
              calls or config try rg\""
