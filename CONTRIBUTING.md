@@ -40,7 +40,7 @@ See [AGENTS.md](AGENTS.md#current-state).
 
 ## Proposing a change
 
-- A spec correction: fix the spec file and add a dated entry to `docs/spec/05-research-and-decisions.md`.
+- A spec correction: fix the claim in the spec file in place; the commit says why. `docs/spec/05-research-and-decisions.md` is closed history and takes no new entries.
 - A decision with a credible alternative that is expensive to reverse: write an ADR (`docs/adr/0000-template.md`).
 - Everything else: a PR with a Conventional Commits title.
 
@@ -65,11 +65,11 @@ Changesets become the project's changelog, so write them for the people who use 
 
 - Open with a bold lead-in naming the change as the user sees it, then one line of value in plain words: what they can now do or what changed for them.
 - Then at most 4 short bullets, one idea each, in this order: why it matters, how to adopt it (commands, configuration, migration), limits they will hit. No sub-bullets, no `#` headings (the changelog supplies those).
-- Use plain words. No repository-internal terms: the harness, decision-log section numbers, script names, parameter grids, rejected alternatives. Those belong in `docs/spec/05-research-and-decisions.md`.
-- At most one headline number, with how it was measured in half a sentence ("about 9% fewer tokens per search, measured on 222 sample questions"). Other measurements go in the decision log.
+- Use plain words. No repository-internal terms: the harness, decision-log section numbers, script names, parameter grids, rejected alternatives. Those belong in the PR description, or an ADR for a real decision.
+- At most one headline number, with how it was measured in half a sentence ("about 9% fewer tokens per search, measured on 222 sample questions"). Other measurements go in the PR description.
 - Put a breaking change in its own paragraph starting `**Breaking:**` (old behavior, then new behavior) and a step users must take in one starting `**Action:**` (the exact command, flag or before/after). Each is at most 3 sentences and never inside a bullet: the release PR lists them under "Read before merging" only as paragraphs. A removed or renamed flag, a removed or non-public library item, a changed output shape or value and a library signature change are breaking.
 - Put library API notes (new public fields, changed signatures) last, in one sentence of `Breaking:` or `Action:` that starts `For library users:`, so a CLI user can stop reading before it.
-- An internal-only change (a refactor, a new library field nobody calls, a decision-log edit) gets `monokl: patch` or no changeset, and never a headline.
+- An internal-only change (a refactor, a new library field nobody calls, a docs edit) gets `monokl: patch` or no changeset, and never a headline.
 
 `just changesets` rejects repository-internal terms and more than 4 bullets in `.changeset/*.md` (`scripts/check-changesets.py`). It cannot judge wording, so the rest is review.
 

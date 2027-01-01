@@ -83,7 +83,7 @@ A change is done when:
 - A release happens when the Callisto release PR merges. `Cargo.toml` can be ahead of what is published, so check crates.io or `just verify-release <version>` before calling something released.
 - Designs in `docs/spec/` and `docs/architecture/` are plans unless the code has them. `README.md` describes what works today.
 
-When the spec itself is wrong, fix the spec file and add an entry to [`05-research-and-decisions.md`](docs/spec/05-research-and-decisions.md) explaining what was wrong and why the fix is right. A decision that departs from the spec with a credible alternative gets an ADR.
+When the spec itself is wrong, fix the claim in the spec file in place; the commit says why. A decision with a credible alternative that is expensive to reverse gets an ADR. Measurements, checks run and harness diffs go in the PR description. [`05-research-and-decisions.md`](docs/spec/05-research-and-decisions.md) is closed history: add no entries to it, because every PR appending to one file conflicts with every other open PR.
 
 ## Writing and commits
 
