@@ -37,6 +37,10 @@ pub enum MonoklError {
     /// A query had more terms than the limit allows.
     #[error("query has too many terms: {count} > {limit}")]
     TooManyTerms { count: usize, limit: usize },
+
+    /// A query was longer than the limit allows, in bytes.
+    #[error("query is too long: {bytes} bytes > {limit}")]
+    QueryTooLong { bytes: usize, limit: usize },
 }
 
 /// The crate-wide result type.
@@ -78,6 +82,12 @@ mod tests {
     fn non_utf8_path_display() {
         let err = MonoklError::NonUtf8Path { path: std::path::PathBuf::from("/bad") };
         assert_eq!(err.to_string(), "non-UTF-8 path encountered: \"/bad\"");
+    }
+
+    #[test]
+    fn query_too_long_display() {
+        let err = MonoklError::QueryTooLong { bytes: 5000, limit: 4096 };
+        assert_eq!(err.to_string(), "query is too long: 5000 bytes > 4096");
     }
 
     #[test]

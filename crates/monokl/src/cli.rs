@@ -16,7 +16,7 @@ use crate::analysis::registry::AnalyzerRegistry;
 use crate::budget::{Budget, apply_budget};
 use crate::error::MonoklError;
 use crate::output::agent::{
-    DEFAULT_SNIPPET_LINES, MAX_SNIPPET_LINES, SearchView, ToDomainError, render_search, search_row_texts,
+    DEFAULT_SNIPPET_LINES, MAX_ROWS, MAX_SNIPPET_LINES, SearchView, ToDomainError, render_search, search_row_texts,
 };
 use crate::pipeline::{SearchRequest, search_with_timeout};
 use crate::text_search::DEFAULT_MAX_FILES;
@@ -59,6 +59,7 @@ struct SearchArgs {
     #[arg(long, value_enum)]
     language: Option<Language>,
     /// The most results to print. It also caps the rows `--min-score` keeps, so it can cut below the first eight.
+    /// A page holds at most 125000 rows, the most one response can print; `--offset` reaches the rest.
     #[arg(long, default_value_t = Budget::default().max_results)]
     max_results: usize,
     /// Skips this many ranked rows and prints the next page under the same cut and caps. The relevance cut still
@@ -211,14 +212,11 @@ fn run_search(args: &SearchArgs) -> Result<String, String> {
             ),
         });
     }
-    let budget = Budget {
-        max_results: args.max_results,
-        max_tokens: args.max_tokens,
-        min_score: args.min_score,
-        offset: args.offset,
-    };
-    let view =
-        SearchView { snippet_lines: args.snippet_lines, max_results: args.max_results, min_score: args.min_score };
+    // michi cannot print a table of more than MAX_ROWS rows; past it the page ends there and the paging hint names the
+    // next offset.
+    let max_results = args.max_results.min(MAX_ROWS);
+    let budget = Budget { max_results, max_tokens: args.max_tokens, min_score: args.min_score, offset: args.offset };
+    let view = SearchView { snippet_lines: args.snippet_lines, max_results, min_score: args.min_score };
     let total_before = ranked.len();
     let row_texts = search_row_texts(&ranked, view.snippet_lines);
     let response = apply_budget(ranked, total_before, &budget, &row_texts, diagnostics);
