@@ -1,5 +1,99 @@
 # monokl
 
+## 0.9.0
+
+_2027-01-01 · [compare](https://github.com/orin-dx/monokl/compare/monokl@0.8.0...monokl@0.9.0)_
+
+### Minor Changes
+
+- **A search with no results now prints `totalCount: 0`.** You see an explicit zero instead of an empty list that might have been dropped. ([#133](https://github.com/orin-dx/monokl/pull/133))
+
+  - The line comes right after `search: []` and before any `help` line. It adds about 6 tokens to an empty answer; answers with rows are unchanged.
+  - The exit code is still 0.
+  - A path argument that looks like a credential (`token=...`, `Authorization: Bearer ...`, `user:password@host`) is now printed as `[REDACTED]` in an error.
+
+  **Breaking:** An empty result printed `search: []` followed by the `help` lines. It now prints `search: []`, then `totalCount: 0`, then the `help` lines.
+
+  **Action:** If you parse the output of an empty search, accept the extra `totalCount: 0` line, or read it as the result count.
+- **`monokl` now needs Rust 1.98 to build from source.** Building with Rust 1.96 or 1.97 now stops at the first step with a clear version error. Prebuilt binaries and the npm package are not affected. ([#136](https://github.com/orin-dx/monokl/pull/136))
+
+  - **Why.** The next parser upgrades need Rust 1.98, so the build floor moves first.
+  - **How to adopt it.** Run `rustup update stable`, then `cargo install monokl` again.
+
+  **Breaking:** The minimum supported Rust version (`rust-version`) was 1.96 and is now 1.98. Rust 1.96 and 1.97 can no longer build `monokl`.
+
+  **Action:** Update the toolchain with `rustup update stable`. For library users: set your own `rust-version` to 1.98 or higher.
+- **`monokl search` holds less in memory while it ranks.** Each matching block now keeps only the counts ranking reads, not a copy of its words, and a regex-only query skips splitting blocks into words at all. Results are unchanged. ([#156](https://github.com/orin-dx/monokl/pull/156))
+
+  **Breaking:** For library users: `rank::rank_blocks` and `rank::score` take a `rank::DocStats` (token count and per-term counts) in place of a token list, and `rank::tokenize_block` is replaced by `rank::block_stats(block, query_terms)`.
+
+### Patch Changes
+
+- **A hostile `.gitignore` or `.ignore` no longer hangs a search, and a source file skipped as binary is now counted.** A directory whose ignore file is not a regular file or is over 64 KiB is skipped and reported, and the search finishes. ([#154](https://github.com/orin-dx/monokl/pull/154))
+
+  - **Why it matters.** A FIFO named `.gitignore` left `monokl search` waiting forever, and a 2 MB `.gitignore` took over 30 seconds and 1.6 GiB of memory. A `.ts` or `.rs` file with one NUL byte used to vanish from the results without a word.
+  - **What you see.** The ignore file is listed as skipped (`file could not be read`). When it sits in the search directory or above it, nothing is searched. Source files skipped as binary get one line, such as `2 source files skipped: binary (holds a NUL byte)`. Other binary files, such as images, are still skipped quietly.
+  - **Limits.** Real ignore files are a few KiB, so 64 KiB leaves wide room. A symlinked ignore file is skipped the same way.
+
+  For library users: `TextSearchResult` has a new field, `binary_sources`.
+- **Invisible and control characters in search output now print as visible `\u{XXXX}` escapes.** A file name, signature, snippet, hint or error that holds a character a person cannot see, or that a terminal acts on, shows its code point instead of the raw character, and a last `help` line counts how many were escaped. ([#140](https://github.com/orin-dx/monokl/pull/140))
+
+  - **Why it matters.** A repository could hide text that a language model reads but a person reviewing the output does not see (Unicode Tag characters), reorder what a terminal displays (bidirectional controls), or send a terminal a control sequence (C1 controls).
+  - **What is escaped.** C1 controls and DEL (U+007F to U+009F), zero-width and format characters (U+200B to U+200F, U+2060 to U+206F, U+FEFF, U+061C, U+180E, U+FFF9 to U+FFFB), the line and paragraph separators and bidirectional controls (U+2028 to U+202E, U+2066 to U+2069), Unicode Tag characters (U+E0000 to U+E007F) and the supplementary variation selectors (U+E0100 to U+E01EF).
+  - **What is kept.** Accented letters, CJK and other scripts, emoji, skin tones, flags, the emoji variation selectors (U+FE00 to U+FE0F), and a zero-width joiner between two emoji, so a family or a rainbow flag prints as written. A joiner anywhere else is escaped.
+  - **Limits.** An escape inside a cell is text, so a file that already contains the text `\u{202e}` prints the same as one that holds the real character; the count line says how many escapes the output made.
+- **A query with a `-term` no longer searches the whole tree a second time.** The excluded terms are checked only in the files that match the rest of the query, so the result is the same and the extra work is a small fraction of what it was. ([#156](https://github.com/orin-dx/monokl/pull/156))
+
+  - A file that matches only an excluded term is no longer opened twice, and is not reported again if it became unreadable in between.
+  - When a `--timeout` stops the search during the check, a matching file not yet checked is left out instead of kept.
+- **`monokl search` is faster on large repositories.** Ranking splits code into words with less work, so a search with many matching blocks does about 20% less work (measured on a `return` search in the TypeScript compiler and zod repositories). Results are unchanged. ([#145](https://github.com/orin-dx/monokl/pull/145))
+- **A search that cannot stop at its `--timeout` is now ended 5 s later.** Before, a file that took minutes to parse, or a file that blocked when opened, kept `monokl search` running past any timeout. ([#144](https://github.com/orin-dx/monokl/pull/144))
+
+  - **What you see.** The output has no rows and one hint, `partial result: 30 s timeout expired and the search was still running 5 s later, so it was stopped ...`, and the exit code is 0, as for any expired search.
+  - **When it happens.** Only when the search is still busy 5 s after its timeout. A search that stops in time prints its partial result as before, and `--timeout 0` still means no limit.
+  - For library users: `cli::run_process` runs the binary with this stop; `cli::run` does not stop the process.
+- **A search that matches more than 125,000 declarations prints its rows again.** Such a search printed `search: []` with the right `totalCount`, and the help line wrongly suggested `--max-tokens`; it now prints its first page like any other. ([#141](https://github.com/orin-dx/monokl/pull/141))
+
+  - **Why it matters.** Any query matching that many blocks came back empty, whether from one large file or several files in any mix of languages, so a repository could hide every result for a term behind one generated file.
+  - **Limits.** One page holds at most 125,000 rows, so a larger `--max-results` prints 125,000 and the help line names the `--offset` of the next page, where it used to print an error in place of the table.
+- **A small file of nested arrow function defaults no longer stalls a search.** A file such as `(a=(a=(a=...` thousands of levels deep, which took seconds and gigabytes of memory to parse, is now reported as degraded and skipped before it is parsed, like a file that nests too deeply. ([#142](https://github.com/orin-dx/monokl/pull/142))
+
+  - **Why it matters.** A 32 KB file in a hostile repository could take 50 s and 3 GiB of one search, and `--timeout` could not stop it.
+  - **What you see.** The file is listed in a `degraded` hint: `file too costly to parse: nested arrow function defaults (N bytes to read again, over the cap of 1048576)`. Its declarations are not searched.
+  - **Limits.** Ordinary code is far below the cap. No TypeScript or JavaScript file in the sample repositories we test against comes within a tenth of it.
+  - For library users: `Degradation` has a new `TooCostly { work, cap }` variant.
+- **A source file replaced by a FIFO or a symlink while a search runs no longer hangs it or is read through.** Search now opens a file only if it is still a regular file, without waiting on it and without following a symlink put in its place. ([#146](https://github.com/orin-dx/monokl/pull/146))
+
+  - **Why it matters.** A build or hook rewriting files during a search could swap in a FIFO, which left `monokl search` waiting forever, or a symlink to a file outside the directory.
+  - **What you see.** Such a file is listed as skipped (`file could not be read`), and the rest of the search finishes as usual.
+- **`monokl` reads TypeScript, JavaScript and Rust with newer parsers.** Search results are unchanged: all 222 sample questions print the same rows as before. ([#136](https://github.com/orin-dx/monokl/pull/136))
+
+  - Files with unusual syntax, such as doc comments in Rust or getters and setters in object literals, are read the way they were.
+  - A property name in TypeScript or JavaScript that is not valid text (a string with a lone surrogate) now gives its member no name.
+- **A query longer than 4096 bytes now fails at once with a clear error instead of using hundreds of megabytes.** `monokl search` exits 1 with `query_too_long` and a hint naming the length and the limit. ([#147](https://github.com/orin-dx/monokl/pull/147))
+
+  - **Why it matters.** A 1 MB query, such as text pasted from a file, took 794 MiB and over a second before searching anything.
+  - **Shorter error text.** A regex error no longer repeats a long pattern in full: each line of its cause is cut to 256 characters, and a hint says how much was cut. The line naming the fault is kept.
+  - **Limits.** Ordinary queries are far below it: 64 terms of 63 characters each still fit.
+  - For library users: `MonoklError` has a new `QueryTooLong { bytes, limit }` variant, and `pipeline::MAX_QUERY_BYTES` is public.
+- **A `regex:` pattern that would compile too large now fails fast instead of taking hundreds of megabytes.** `monokl search 'regex:a{1000}{1000}' .` now stops with a `regex_build` error in about 15 MiB, where it used about 680 MiB. ([#153](https://github.com/orin-dx/monokl/pull/153))
+
+  - Each compiled pattern may use up to 10 MiB; ordinary patterns such as `\w+` or `\w{1,100}` stay well under it.
+  - The error says `compiled regex exceeds size limit of 10485760` and exits with code 1, as any invalid regex does.
+  - Shorten the pattern or narrow its repetition counts to get under the limit.
+- **`monokl search` is faster on large repositories.** Text search no longer does extra work on every line that does not match, so a search with few matches does about 15% less work on the TypeScript compiler repository (measured on a search with no match). Results are unchanged, including in files with Windows line endings. ([#143](https://github.com/orin-dx/monokl/pull/143))
+- **`monokl search` is faster on large repositories.** A search that skips tests no longer lists the contents of `test/`, `tests/`, `__tests__/` and `spec/` directories, so it does about 70% less work on the TypeScript compiler repository (measured on a name search). Results are unchanged. ([#139](https://github.com/orin-dx/monokl/pull/139))
+
+  - A directory inside a skipped test directory that cannot be read is no longer listed as unreadable, the same as a test file. `--tests` reports it as before.
+- **`monokl search --timeout 1e19` no longer crashes.** A `--timeout` too long to count down now means no limit, the same as `0`, instead of exiting with a panic and code 101. ([#138](https://github.com/orin-dx/monokl/pull/138))
+
+  - **A crash became a normal search.** The search runs to completion and exits 0.
+  - **Nothing to change.** Every other `--timeout` value, and every usage error for a value that is not a number of seconds, behaves as before.
+- **A search whose rows could not be ranked now says so.** When no row holds a word the ranking scores, a `help` line says the rows are in path order and suggests querying identifier names. ([#155](https://github.com/orin-dx/monokl/pull/155))
+
+  - This happens for a query of only stop words, such as `return`, or of only `regex:` terms. Every row still shows `relevance` 100, because every row ties with the top.
+  - Ranked searches print no new line.
+
 ## 0.8.0
 
 _2026-11-21 · [compare](https://github.com/orin-dx/monokl/compare/monokl@0.7.0...monokl@0.8.0)_
