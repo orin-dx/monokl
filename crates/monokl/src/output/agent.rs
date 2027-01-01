@@ -198,25 +198,37 @@ fn search_row(
 const SEARCH_FIELDS: [&str; 8] =
     ["file", "lineStart", "lineEnd", "nodeKind", "parent", "symbolSignature", "snippet", "relevance"];
 
+/// The most rows one search table can print: michi refuses a table of more than [`michi::toon::MAX_CELLS`] cells and
+/// renders a validation error in its place.
+pub const MAX_ROWS: usize = michi::toon::MAX_CELLS / SEARCH_FIELDS.len();
+
 /// The line `monokl search` prints for each of `blocks`, indentation included and the newline left out.
 ///
 /// `blocks` is the whole ranking, best first, so its first row is the top that each `relevance` cell is measured
 /// against. The search budget measures these lines, so a cap counts what the reader receives. Rendering them in one
-/// table keeps michi's cell quoting and truncation as the only definition of a row.
+/// table keeps michi's cell quoting and truncation as the only definition of a row. The ranking can hold more rows than
+/// one table may ([`MAX_ROWS`]), so they are rendered [`MAX_ROWS`] at a time; a row's text depends only on its block and
+/// the top score, so the split does not change it.
 pub fn search_row_texts(blocks: &[RankedBlock], snippet_lines: usize) -> Vec<String> {
     let top_score = blocks.first().map_or(0.0, |top| top.final_score);
     let mut escaped = 0;
-    let rows: Vec<Vec<Value>> =
-        blocks.iter().map(|block| search_row(block, top_score, snippet_lines, &mut escaped).to_vec()).collect();
-    let rendered =
-        michi::AgentResponse::new("search").items(rows, SEARCH_FIELDS.as_slice()).render(michi::OutputFormat::Text);
-    // Rows are the indented lines under the header. michi prints blocks that are not rows (`truncated[N]{..}:` for a
-    // cut cell, `totalCount`) at column 0 after them, and those must not count as rows.
-    rendered.lines().skip(1).take_while(|line| line.starts_with(' ')).map(str::to_owned).collect()
+    let mut texts = Vec::with_capacity(blocks.len());
+    for chunk in blocks.chunks(MAX_ROWS) {
+        let rows: Vec<Vec<Value>> =
+            chunk.iter().map(|block| search_row(block, top_score, snippet_lines, &mut escaped).to_vec()).collect();
+        let rendered =
+            michi::AgentResponse::new("search").items(rows, SEARCH_FIELDS.as_slice()).render(michi::OutputFormat::Text);
+        // Rows are the indented lines under the header. michi prints blocks that are not rows (`truncated[N]{..}:` for
+        // a cut cell, `totalCount`) at column 0 after them, and those must not count as rows.
+        texts.extend(rendered.lines().skip(1).take_while(|line| line.starts_with(' ')).map(str::to_owned));
+    }
+    texts
 }
 
 /// Renders a search response as a TOON table of its rows, followed by the truncation count and hints. Each row's
 /// `relevance` is a percent of [`SearchResponse::top_score`], so a later page still measures against the first row.
+/// michi prints a validation error instead of a table of more than [`MAX_ROWS`] rows, so the CLI clamps
+/// `--max-results` to it.
 ///
 /// A character a reader cannot see or a terminal acts on prints as a `\u{XXXX}` escape, and the last hint counts them.
 pub fn render_search(response: &SearchResponse, view: &SearchView) -> String {
@@ -890,6 +902,26 @@ mod projection_tests {
     }
 
     #[test]
+    fn row_texts_hold_one_line_per_block_past_the_cells_one_michi_table_holds() {
+        let mut scores = vec![0.5; MAX_ROWS + 1];
+        scores[0] = 1.0;
+        let ranked = scored_blocks(&scores);
+        let texts = search_row_texts(&ranked, DEFAULT_SNIPPET_LINES);
+        assert_eq!(texts.len(), MAX_ROWS + 1);
+        assert_eq!(texts[0], "  src/f1.rs,1,2,function,null,null,null,100");
+        assert_eq!(
+            texts[MAX_ROWS],
+            format!("  src/f{}.rs,{},{},function,null,null,null,50", MAX_ROWS + 1, MAX_ROWS + 1, MAX_ROWS + 2)
+        );
+    }
+
+    #[test]
+    fn max_rows_is_the_most_rows_one_michi_table_of_search_columns_holds() {
+        assert_eq!(MAX_ROWS, 125_000);
+        assert_eq!(MAX_ROWS * SEARCH_FIELDS.len(), michi::toon::MAX_CELLS);
+    }
+
+    #[test]
     fn row_texts_hold_one_line_per_block_when_a_cell_is_cut() {
         let ranked = blocks_with_long_signatures(&[1.0, 0.9, 0.8], &[1], 250);
         let texts = search_row_texts(&ranked, DEFAULT_SNIPPET_LINES);
@@ -1338,6 +1370,39 @@ mod walk_tests {
     }
 }
 
+/// The most chars of one line of an error's cause that are shown. A regex error quotes its whole pattern, twice with
+/// the line that points at the fault, so a long pattern would fill the output with itself.
+const MAX_CAUSE_LINE_CHARS: usize = 256;
+
+/// Cuts each line of each cause to [`MAX_CAUSE_LINE_CHARS`], and says in one hint how much was cut. The line that
+/// names the fault is short, so it survives. michi lets causes only be appended, so the error is built again from
+/// `full`'s code, message and retryability with the cut causes; `full` must not carry hints yet.
+fn cut_long_cause_lines(full: &michi::DomainError) -> michi::DomainError {
+    let (mut removed, mut original) = (0, 0);
+    let mut cut_err = michi::DomainError::new(full.code(), full.message()).retryable(full.is_retryable());
+    for cause in full.causes() {
+        let lines: Vec<String> = cause
+            .split('\n')
+            .map(|line| {
+                let cut = michi::truncate(line, MAX_CAUSE_LINE_CHARS);
+                if cut.was_truncated() {
+                    removed += cut.removed;
+                    original += cut.original_chars;
+                }
+                cut.content
+            })
+            .collect();
+        cut_err = cut_err.cause(lines.join("\n"));
+    }
+    if removed > 0 {
+        cut_err = cut_err.hint(format!(
+            "cut {removed} of {original} chars from cause lines longer than {MAX_CAUSE_LINE_CHARS}; shorten the query to \
+             see the rest"
+        ));
+    }
+    cut_err
+}
+
 /// Converts an error into a [`michi::DomainError`] for agent output.
 pub trait ToDomainError {
     /// Returns a short `snake_case` code that is distinct for each error kind.
@@ -1355,6 +1420,7 @@ impl ToDomainError for MonoklError {
             MonoklError::RegexBuild(_) => "regex_build",
             MonoklError::NonUtf8Path { .. } => "non_utf8_path",
             MonoklError::TooManyTerms { .. } => "too_many_terms",
+            MonoklError::QueryTooLong { .. } => "query_too_long",
         }
     }
 
@@ -1362,9 +1428,10 @@ impl ToDomainError for MonoklError {
         use michi::ErrorCode;
 
         let code = match self {
-            MonoklError::RegexBuild(_) | MonoklError::NonUtf8Path { .. } | MonoklError::TooManyTerms { .. } => {
-                ErrorCode::InvalidInput
-            }
+            MonoklError::RegexBuild(_)
+            | MonoklError::NonUtf8Path { .. }
+            | MonoklError::TooManyTerms { .. }
+            | MonoklError::QueryTooLong { .. } => ErrorCode::InvalidInput,
             MonoklError::Io(err) => io_error_code(err.io_kind()),
             MonoklError::Walk { source, .. } => walk_error_code(source),
         };
@@ -1380,10 +1447,22 @@ impl ToDomainError for MonoklError {
         }
         // Prefixed last, so the comparison above ran against the unprefixed message.
         domain_err = domain_err.retryable(false).context(self.monokl_code());
+        // Only a regex error quotes the query in its causes; any other cause is cut by nothing the query controls.
+        domain_err = match self {
+            MonoklError::RegexBuild(_) => cut_long_cause_lines(&domain_err),
+            MonoklError::Io(_)
+            | MonoklError::Walk { .. }
+            | MonoklError::NonUtf8Path { .. }
+            | MonoklError::TooManyTerms { .. }
+            | MonoklError::QueryTooLong { .. } => domain_err,
+        };
 
         domain_err = match self {
             MonoklError::TooManyTerms { count, limit } => {
                 domain_err.hint(format!("you supplied {count} terms; the limit is {limit}"))
+            }
+            MonoklError::QueryTooLong { bytes, limit } => {
+                domain_err.hint(format!("your query is {bytes} bytes; the limit is {limit}"))
             }
             MonoklError::Io(_)
             | MonoklError::Walk { .. }
@@ -1410,14 +1489,15 @@ mod error_tests {
             grep_regex::RegexMatcherBuilder::new().build("(").unwrap_err().into(),
             MonoklError::NonUtf8Path { path: std::path::PathBuf::from("/bad") },
             MonoklError::TooManyTerms { count: 1, limit: 1 },
+            MonoklError::QueryTooLong { bytes: 2, limit: 1 },
         ];
-        assert_eq!(errs.len(), 4);
+        assert_eq!(errs.len(), 5);
         let codes: Vec<&str> = errs.iter().map(ToDomainError::monokl_code).collect();
-        assert_eq!(codes, vec!["walk", "regex_build", "non_utf8_path", "too_many_terms"]);
+        assert_eq!(codes, vec!["walk", "regex_build", "non_utf8_path", "too_many_terms", "query_too_long"]);
         let mut dedup = codes.clone();
         dedup.sort_unstable();
         dedup.dedup();
-        assert_eq!(dedup.len(), 4, "all monokl_code() values must be distinct");
+        assert_eq!(dedup.len(), 5, "all monokl_code() values must be distinct");
         for c in &codes {
             assert!(!c.is_empty() && !c.contains(' '), "code must be non-empty with no whitespace: {c:?}");
         }
@@ -1523,6 +1603,55 @@ mod error_tests {
             domain_err.hints()
         );
         assert!(domain_err.get_recovery().is_none(), "search has no maxTerms flag to recover with");
+    }
+
+    #[test]
+    fn query_too_long_enrichment() {
+        let domain_err = MonoklError::QueryTooLong { bytes: 5000, limit: 4096 }.to_domain_error();
+        assert_eq!(domain_err.code(), michi::ErrorCode::InvalidInput);
+        assert_eq!(domain_err.message(), "query_too_long: query is too long: 5000 bytes > 4096");
+        let hints: Vec<&str> = domain_err.hints().iter().map(michi::Hint::as_str).collect();
+        assert_eq!(hints, ["your query is 5000 bytes; the limit is 4096"]);
+    }
+
+    #[test]
+    fn a_long_pattern_in_a_regex_error_is_cut_and_the_fault_is_kept() {
+        let pattern = "(".repeat(1000);
+        let err: MonoklError = grep_regex::RegexMatcherBuilder::new().build(&pattern).unwrap_err().into();
+        let domain_err = err.to_domain_error();
+        let cause = domain_err.causes().first().unwrap();
+        assert!(cause.lines().all(|line| line.chars().count() <= MAX_CAUSE_LINE_CHARS), "got: {cause}");
+        assert_eq!(cause.lines().last(), Some("error: unclosed group"));
+        let hints: Vec<&str> = domain_err.hints().iter().map(michi::Hint::as_str).collect();
+        assert_eq!(
+            hints,
+            ["cut 1504 of 2014 chars from cause lines longer than 256; shorten the query to see the rest"]
+        );
+    }
+
+    #[test]
+    fn a_long_path_in_a_walk_error_is_not_cut() {
+        let long = format!("/{}", "d".repeat(1000));
+        let source = ignore::Error::WithPath {
+            path: std::path::PathBuf::from(&long),
+            err: Box::new(ignore::Error::Io(std::io::Error::from(std::io::ErrorKind::PermissionDenied))),
+        };
+        let domain_err = MonoklError::Walk { path: Utf8PathBuf::from("/x"), source }.to_domain_error();
+        assert_eq!(domain_err.causes().len(), 1);
+        assert!(domain_err.causes()[0].starts_with(&long), "got: {:?}", domain_err.causes());
+        assert!(
+            domain_err.hints().iter().all(|hint| !hint.as_str().contains("shorten the query")),
+            "got: {:?}",
+            domain_err.hints()
+        );
+    }
+
+    #[test]
+    fn a_short_regex_error_is_shown_whole() {
+        let err: MonoklError = grep_regex::RegexMatcherBuilder::new().build("(").unwrap_err().into();
+        let domain_err = err.to_domain_error();
+        assert_eq!(domain_err.causes(), ["regex parse error:\n    (?:()\n    ^\nerror: unclosed group"]);
+        assert!(domain_err.hints().is_empty(), "got: {:?}", domain_err.hints());
     }
 
     #[test]

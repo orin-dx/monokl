@@ -38,6 +38,12 @@ pub(super) const MAX_PARSED_SOURCE_LEN: usize = 4 << 20;
 /// a few dozen levels. A file over this is reported as too deep instead of parsed.
 pub(super) const MAX_NESTING_LEVELS: usize = 16_384;
 
+/// The most bytes a file may make the parser read again by trying a `(` as an arrow function's parameters (see
+/// [`nesting::check_bounded`]). Each costs about 32 bytes of memory that stays until the parse ends and 30 ns, so this
+/// is 32 MiB and 30 ms. The most measured over the 4,747 TypeScript and JavaScript files of the harness repositories is
+/// 85,198; a `(a=(a=...` nest 1,000 levels deep is 2 million.
+pub(super) const MAX_SPECULATIVE_WORK: usize = 1 << 20;
+
 /// Everything extracted from one file, before it is wrapped in a `FileAnalysis`.
 #[derive(Debug, Default)]
 pub(super) struct Extraction {
@@ -55,15 +61,16 @@ impl Extraction {
 
 /// Extracts the blocks of `source`.
 ///
-/// A file too long or nested too deeply for the parse stack is [`Extraction::degraded`] without being parsed, and so is
-/// one whose parse or extraction panics. The scan that rejects the nesting is linear in the length, and the parse runs
-/// on a stack of one fixed size, so what a file can cost is bounded by these two limits and not by its contents.
+/// A file too long, nested too deeply for the parse stack or too costly to parse is [`Extraction::degraded`] without
+/// being parsed, and so is one whose parse or extraction panics. The scan that rejects the nesting and the cost is
+/// linear in the length, and the parse runs on a stack of one fixed size, so what a file can cost is bounded by these
+/// limits and not by its contents.
 pub(super) fn extract(path: &Utf8Path, source: &str) -> Extraction {
     if source.len() > MAX_PARSED_SOURCE_LEN {
         return Extraction::degraded(Degradation::TooLarge { bytes: source.len(), cap: MAX_PARSED_SOURCE_LEN });
     }
     let syntax = Syntax::TypeScript { jsx: source_type_for(path).is_jsx() };
-    if let Err(degradation) = nesting::check(source, syntax, MAX_NESTING_LEVELS) {
+    if let Err(degradation) = nesting::check_bounded(source, syntax, MAX_NESTING_LEVELS, MAX_SPECULATIVE_WORK) {
         return Extraction::degraded(degradation);
     }
     on_parse_stack(|| parse_and_extract(path, source)).unwrap_or_else(Extraction::degraded)

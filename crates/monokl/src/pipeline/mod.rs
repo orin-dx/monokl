@@ -30,12 +30,17 @@ use crate::text_search::{
 use crate::tokens::tokenize;
 use crate::types::{CodeBlock, Diagnostic, DiagnosticKind, LineHit, RankedBlock};
 
+/// The longest query a search accepts, in bytes. A term's compiled form costs hundreds of bytes of memory per byte of
+/// pattern (a 1 MB word took 794 MiB), and an error that quotes a pattern quotes all of it; real queries are a few
+/// words, and 64 terms of 64 bytes still fit.
+pub const MAX_QUERY_BYTES: usize = 4096;
+
 /// What to search for and where.
 #[derive(Clone, Copy, Debug)]
 pub struct SearchRequest<'a> {
     /// The directory to search; it is canonicalized first.
     pub root: &'a Utf8Path,
-    /// The query text, in the syntax `parse` reads, or a literal when `exact` is set.
+    /// The query text, in the syntax `parse` reads, or a literal when `exact` is set; at most [`MAX_QUERY_BYTES`].
     pub query: &'a str,
     /// Treats the whole query as one literal term, operators and quotes included.
     pub exact: bool,
@@ -202,6 +207,9 @@ fn search_reading(
         return Ok(SearchResult::skipped(format!("language {language:?} has no analyzer in this build")));
     }
 
+    if query.len() > MAX_QUERY_BYTES {
+        return Err(MonoklError::QueryTooLong { bytes: query.len(), limit: MAX_QUERY_BYTES });
+    }
     let terms = if exact {
         if query.trim().is_empty() {
             Vec::new()
@@ -1009,6 +1017,22 @@ mod tests {
         assert_eq!(summary(&narrowed.diagnostics), []);
     }
 
+    #[rstest]
+    #[case::parsed(false)]
+    #[case::exact(true)]
+    fn a_query_over_the_length_limit_fails_before_any_file_is_read(#[case] exact: bool) {
+        let at_limit = format!("alpha {}", "b".repeat(MAX_QUERY_BYTES - 6));
+        let (_dir, root) = tree(&[("a.ts", &format!("{at_limit}\n"))]);
+        let long = "a".repeat(MAX_QUERY_BYTES + 1);
+        let err = search(&whole_file_registry(), &SearchRequest { exact, ..request(&root, &long) }).unwrap_err();
+        assert!(
+            matches!(err, MonoklError::QueryTooLong { bytes, limit } if bytes == MAX_QUERY_BYTES + 1 && limit == MAX_QUERY_BYTES),
+            "got: {err:?}"
+        );
+        let result = search(&whole_file_registry(), &SearchRequest { exact, ..request(&root, &at_limit) }).unwrap();
+        assert_eq!(files(&result, &root), ["a.ts"]);
+    }
+
     #[test]
     fn exact_treats_the_whole_query_as_one_escaped_literal() {
         let (_dir, root) =
@@ -1675,6 +1699,10 @@ class Foo {
     #[case(Degradation::Panicked, "parser panicked")]
     #[case(Degradation::ThreadUnavailable, "could not start a parse thread")]
     #[case(Degradation::TooDeep { depth: 9_000, cap: 8_000 }, "file nests too deeply to analyze (depth 9000, over the cap of 8000)")]
+    #[case(
+        Degradation::TooCostly { work: 9_000, cap: 8_000 },
+        "file too costly to parse: nested arrow function defaults (9000 bytes to read again, over the cap of 8000)"
+    )]
     fn a_degraded_file_names_its_reason_in_the_diagnostic(#[case] degradation: Degradation, #[case] message: &str) {
         let (_dir, root) = tree(&[("a.ts", "alpha\n")]);
         let registry = AnalyzerRegistry::new(vec![Arc::new(Canned {
