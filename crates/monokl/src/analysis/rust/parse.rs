@@ -274,7 +274,10 @@ impl Walker<'_> {
         for element in node.children_with_tokens() {
             let kind = element.kind();
             if start.is_none() {
-                if matches!(kind, SyntaxKind::ATTR | SyntaxKind::COMMENT | SyntaxKind::WHITESPACE) {
+                if matches!(
+                    kind,
+                    SyntaxKind::ATTR | SyntaxKind::DOC_COMMENT | SyntaxKind::COMMENT | SyntaxKind::WHITESPACE
+                ) {
                     continue;
                 }
                 start = Some(element.text_range().start());

@@ -3,15 +3,13 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.0.0"
 edition = "2024"
-# MSRV, separate from the toolchain pinned in .prototools; CI's MSRV job verifies it. Bump it with any OXC upgrade (0.154 needs 1.97).
-rust-version = "1.96"
+# MSRV, separate from the toolchain pinned in .prototools; CI's MSRV job verifies it. Raise it when an OXC or ra_ap_syntax upgrade needs a newer Rust.
+rust-version = "1.98"
 license = "FSL-1.1-MIT"
 repository = "https://github.com/orin-dx/monokl"
 homepage = "https://orin-dx.com"
 authors = ["Orin DX Contributors"]
-keywords = ["orin-dx", "developer-tools"]
 categories = ["development-tools"]
 
 [workspace.lints.rust]
@@ -60,13 +58,13 @@ camino = "1.2"
 rustc-hash = "2.1"
 
 # OXC (released in lockstep; bump together)
-oxc_parser = "0.152"
-oxc_ast = "0.152"
-oxc_span = "0.152"
-oxc_allocator = "0.152"
+oxc_parser = "0.164"
+oxc_ast = "0.164"
+oxc_span = "0.164"
+oxc_allocator = "0.164"
 
-# rust-analyzer's syntax crate. 0.0.350 and later need Rust 1.98; the MSRV is 1.96.
-ra_ap_syntax = "0.0.349"
+# rust-analyzer's syntax crate
+ra_ap_syntax = "0.0.374"
 
 # Search
 ignore = "0.4"
@@ -83,6 +81,6 @@ michi = { package = "michi-core", version = "0.12.0" }
 
 # Dev
 proptest = "1"
-rstest = "0.28"
+rstest = "0.29"
 tempfile = "3.20"
 peak_alloc = "0.3"
