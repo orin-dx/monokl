@@ -1,0 +1,128 @@
+{
+  "cli_version": "0.14.2-nightly.202612300615.dfdbf256a",
+  "checkpoint_id": "01MB7ADCBBR2NFFW7YRQD79MDV",
+  "session_id": "4d63c23c-6ff0-4d73-a10d-df32db6d5631",
+  "strategy": "manual-commit",
+  "created_at": "2027-01-01T00:29:33.803458Z",
+  "branch": "perf/no-passthru",
+  "checkpoints_count": 7,
+  "files_touched": [
+    ".changeset/large-result-sets.md",
+    ".changeset/nested-arrow-defaults.md",
+    ".changeset/query-length-limit.md",
+    "README.md",
+    "crates/monokl/src/analysis/file_analysis.rs",
+    "crates/monokl/src/analysis/nesting.rs",
+    "crates/monokl/src/analysis/nesting_tests.rs",
+    "crates/monokl/src/analysis/ts/mod.rs",
+    "crates/monokl/src/analysis/ts/parse.rs",
+    "crates/monokl/src/budget.rs",
+    "crates/monokl/src/cli.rs",
+    "crates/monokl/src/error.rs",
+    "crates/monokl/src/output/agent.rs",
+    "crates/monokl/src/pipeline/mod.rs",
+    "crates/monokl/tests/cli.rs",
+    "docs/adr/0004-search-stays-stateless-and-every-stage-has-a-stated-bound.md",
+    "docs/architecture/error-taxonomy.md",
+    "docs/architecture/query-and-ranking.md",
+    "docs/spec/05-research-and-decisions.md"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-opus-5-5",
+  "turn_id": "ae0f953364e8",
+  "previous_checkpoint_id": "01MB6TTFPK0HP45A7D31X9Q8WG",
+  "checkpoint_transcript_start": 2298,
+  "transcript_lines_at_start": 2298,
+  "compact_transcript_start": 155,
+  "token_usage": {
+    "input_tokens": 72,
+    "cache_creation_tokens": 246311,
+    "cache_read_tokens": 8008597,
+    "output_tokens": 19056,
+    "api_call_count": 35,
+    "subagent_tokens": {
+      "input_tokens": 12,
+      "cache_creation_tokens": 717592,
+      "cache_read_tokens": 1430926,
+      "output_tokens": 1578,
+      "api_call_count": 6
+    },
+    "subagent_tokens_complete": true
+  },
+  "session_token_usage": {
+    "input_tokens": 340,
+    "cache_creation_tokens": 436370,
+    "cache_read_tokens": 25585801,
+    "output_tokens": 74631,
+    "api_call_count": 151,
+    "subagent_tokens": {
+      "input_tokens": 1134,
+      "cache_creation_tokens": 4824493,
+      "cache_read_tokens": 103830344,
+      "output_tokens": 341456,
+      "api_call_count": 588
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 243,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 243,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "session_metrics": {
+    "turn_count": 34
+  },
+  "summary": {
+    "intent": "Get the open monokl PRs merging cleanly into main, set trail priorities, and permanently stop the recurring merge conflicts caused by every PR appending to the same decision-log file.",
+    "outcome": "Trail 362 was raised to high priority, and branches were repeatedly merged with main and pushed after lint and tests passed. After the user agreed it was ceremony, the session started stripping decision-log entries from #141, #143 and #145. The PR that freezes the log and the final conflict resolution in cli.rs were still unfinished.",
+    "learnings": {
+      "repo": [
+        "Every PR appended its decision to the end of docs/spec/05-research-and-decisions.md, so each merge made all other open PRs conflict at that spot. Renumbering the sections (§56–§60) did not help, because git conflicts on position, not number.",
+        "main has a merge queue that tests each PR combined with current main, and no rule requires a branch to be up to date. A PR only needs updating when GitHub shows it conflicting.",
+        "The main ruleset sets dismiss_stale_reviews_on_push, so every push to a PR likely clears the user's approvals.",
+        "Entire Gates fails only on `approvals`, which is the user's to give. It is not a real CI failure.",
+        "AGENTS.md calls for a decision-log entry only when the spec turns out to be wrong. An ADR is for a departure from the spec that had a credible alternative. Agents logged every change because the briefs said to document each decision in the decision log.",
+        "Changesets live in one file per change under .changeset/, so they never conflict with each other.",
+        "Validation commands are `just lint`, `just test` and `just changesets`. PR #136 bumped the Rust toolchain and the OXC parser version, so #142's parser bound needed re-testing against the new OXC.",
+        "Agreed policy: ADRs only for real decisions; spec and architecture docs edited in place; evidence stays in the PR description and commit; 05-research-and-decisions.md is frozen as history."
+      ],
+      "code": [
+        {
+          "path": "docs/spec/05-research-and-decisions.md",
+          "finding": "Shared append-only decision log that caused the conflict cycle. The decision is to freeze it, keeping §54–§57 and the earlier entries as history and adding no new ones."
+        }
+      ],
+      "workflow": [
+        "After a PR merges, check live main and PR mergeability instead of relying on an earlier report that branches were fixed.",
+        "Merging main into branches that do not conflict wastes CI runs (macOS included) and can dismiss approvals. Update a branch only when it actually conflicts.",
+        "Briefs given to sub-agents can cause repo-wide waste. Check that the instructions match the repo's own conventions.",
+        "Push each merged branch only after lint and tests both exit 0, run in the background and gated on the exit code.",
+        "Changing a documented repo convention needs the user's go-ahead before starting."
+      ]
+    },
+    "friction": [
+      "Branches kept returning to conflicting after the user merged PRs, and the assistant reported them as fixed without watching main.",
+      "Merging main into non-conflicting branches re-ran full CI and likely cleared approvals, which cost runner time and tokens.",
+      "The user was frustrated that the same conflict kept coming back and that tokens, time and runners were being wasted.",
+      "A conflict in crates/monokl/src/cli.rs remained unresolved when the transcript ended."
+    ],
+    "open_items": [
+      "Finish removing the decision-log entries from #141, #143 and #145 and resolve the cli.rs conflict, then push each after lint and tests pass.",
+      "Open a small PR that updates AGENTS.md (and the spec README if it mentions the log) to freeze the decision log and state the ADR-only policy.",
+      "Carry any useful content from the dropped log entries into PR descriptions or code comments.",
+      "Possibly convert §54 (which characters get escaped) into an ADR later.",
+      "Three follow-ups have not started: an ignore-file size check, regex size limits, and counting skipped source files that contain a NUL byte.",
+      "Worktrees of merged branches are still on disk until the user wants them removed.",
+      "The user still needs to approve Entire Gates on #142, #144, #146, #147 and the Callisto release PR #148."
+    ]
+  }
+}
