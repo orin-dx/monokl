@@ -20,6 +20,9 @@ pub trait LanguageAnalyzer: Send + Sync {
   `analysis/lang.rs`, not per analyzer.
 - `analyze` takes the text, not a closure: search has already read the file (and replaced invalid UTF-8) before it asks.
   It returns `blocks`, `test_blocks`, `had_parse_errors` and `degradation`, which is all search reads.
+- What an analyzer extracts is fixed when it is built, not asked per call: `new()` extracts the blocks search returns, and
+  `every_declaration()` also a block for each named declaration those leave inside their holder, which `symbols` lists.
+  Search never builds the second kind, so its blocks do not change with it.
 - `Language` has the languages an analyzer exists for: `TypeScript`, `JavaScript` and `Rust`. It is also the `--language` value.
 
 Removed because no command read them: `language_for`, `capabilities`, `AnalyzerCapabilities`, `CapabilityPrecision`,

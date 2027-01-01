@@ -28,10 +28,13 @@ const LANGUAGES: [Language; 2] = [Language::TypeScript, Language::JavaScript];
 /// assert!(!analyzer.supports(Utf8Path::new("types/global.d.ts")));
 /// ```
 #[derive(Clone, Copy, Debug, Default)]
-pub struct TsAnalyzer;
+pub struct TsAnalyzer {
+    every_declaration: bool,
+}
 
 impl TsAnalyzer {
-    /// Creates an analyzer.
+    /// Creates an analyzer that extracts the blocks a search returns: top-level declarations, and the members of a
+    /// top-level class or object literal that span three lines or more.
     ///
     /// # Examples
     ///
@@ -42,7 +45,34 @@ impl TsAnalyzer {
     /// ```
     #[must_use]
     pub const fn new() -> Self {
-        Self
+        Self { every_declaration: false }
+    }
+
+    /// Creates an analyzer that also extracts a block for each named declaration those blocks hold, for a listing of
+    /// what a file declares: every named class member (a method or property of any length, a method without a body, an
+    /// auto-accessor), every function-valued member of an object literal, the members of a class expression bound to a
+    /// name, and what a top-level namespace or module declares, with the members of its classes. A namespace inside
+    /// another gets a block and what it declares does not. A declaration inside a function body is not listed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use camino::Utf8Path;
+    /// use monokl::analysis::LanguageAnalyzer;
+    /// use monokl::analysis::ts::TsAnalyzer;
+    ///
+    /// let source = "class Cart {\n  get size() { return 0; }\n}\n".to_owned();
+    /// let names = |analyzer: TsAnalyzer| -> monokl::error::Result<Vec<Option<String>>> {
+    ///     let analysis = analyzer.analyze(Utf8Path::new("cart.ts"), source.clone())?;
+    ///     Ok(analysis.blocks.iter().map(|block| block.name.clone()).collect())
+    /// };
+    /// assert_eq!(names(TsAnalyzer::new())?, [Some("Cart".to_owned())]);
+    /// assert_eq!(names(TsAnalyzer::every_declaration())?, [Some("Cart".to_owned()), Some("size".to_owned())]);
+    /// # Ok::<(), monokl::error::MonoklError>(())
+    /// ```
+    #[must_use]
+    pub const fn every_declaration() -> Self {
+        Self { every_declaration: true }
     }
 }
 
@@ -56,7 +86,8 @@ impl LanguageAnalyzer for TsAnalyzer {
     }
 
     fn analyze(&self, path: &Utf8Path, source: String) -> Result<Arc<FileAnalysis>> {
-        let parse::Extraction { blocks, had_parse_errors, degradation } = parse::extract(path, &source);
+        let parse::Extraction { blocks, had_parse_errors, degradation } =
+            parse::extract(path, &source, self.every_declaration);
         Ok(Arc::new(FileAnalysis { had_parse_errors, degradation, blocks, test_blocks: Vec::new() }))
     }
 }

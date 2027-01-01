@@ -23,9 +23,11 @@ pub struct SymbolsRequest<'a> {
     pub allow_tests: bool,
 }
 
-/// Lists the symbols of `request.files`: each block the file's analyzer finds that declares a name, the blocks
-/// `search` returns, in file path order and then in the order they start. A block with no name, such as a re-export or
-/// an anonymous default export, is not a symbol.
+/// Lists the symbols of `request.files`: each block the file's analyzer finds that declares a name, in file path order
+/// and then in the order they start. A block with no name, such as a re-export or an anonymous default export, is not a
+/// symbol. The analyzers decide what is listed: `TsAnalyzer::every_declaration` and `RustAnalyzer::every_declaration`
+/// list every named declaration, short and bodiless members included, and the analyzers `new` builds only the blocks
+/// `search` returns.
 ///
 /// A file no analyzer owns, a directory, a file over [`MAX_FILE_BYTES`] and a file that cannot be read each get a
 /// `Skipped` diagnostic and are not read; a file with syntax errors is listed with what parsed and a `Degraded` one.
@@ -118,7 +120,10 @@ mod tests {
     use crate::types::DiagnosticKind;
 
     fn registry() -> AnalyzerRegistry {
-        AnalyzerRegistry::new(vec![Arc::new(TsAnalyzer::new()), Arc::new(RustAnalyzer::new())])
+        AnalyzerRegistry::new(vec![
+            Arc::new(TsAnalyzer::every_declaration()),
+            Arc::new(RustAnalyzer::every_declaration()),
+        ])
     }
 
     fn fixture(relative: &str) -> Utf8PathBuf {

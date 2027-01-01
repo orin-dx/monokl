@@ -1,8 +1,8 @@
 //! Safety net for block spans and parent links, independent of the unit tests that pin each analyzer.
 //!
 //! Ranking, hit ownership and snippets read `CodeBlock::span` and `CodeBlock::parent_index` and trust them. This file
-//! runs both analyzers over code nobody wrote for the test and checks, for every block of every file, what that trust
-//! needs:
+//! runs both analyzers, as search builds them and as `symbols` does, over code nobody wrote for the test and checks, for
+//! every block of every file, what that trust needs:
 //!
 //! - the span is inside the lossy-decoded source, on character boundaries, and slices to the block's `code`;
 //! - the span starts at the block's declaration, after any attributes, decorators and comments the block carries;
@@ -78,17 +78,25 @@ fn excerpt(source: &str, span: &Range<usize>) -> String {
     text.chars().take(80).collect::<String>().escape_debug().to_string()
 }
 
-fn analyzer_for(path: &Utf8Path) -> Option<&'static dyn LanguageAnalyzer> {
-    match Language::of(path)? {
-        Language::Rust => Some(&RustAnalyzer),
-        Language::TypeScript | Language::JavaScript => Some(&TsAnalyzer),
+static RUST: RustAnalyzer = RustAnalyzer::new();
+static TS: TsAnalyzer = TsAnalyzer::new();
+static RUST_EVERY: RustAnalyzer = RustAnalyzer::every_declaration();
+static TS_EVERY: TsAnalyzer = TsAnalyzer::every_declaration();
+
+/// The analyzer search uses for `path`, or with `every_declaration` the one `symbols` uses.
+fn analyzer_for(path: &Utf8Path, every_declaration: bool) -> Option<&'static dyn LanguageAnalyzer> {
+    match (Language::of(path)?, every_declaration) {
+        (Language::Rust, false) => Some(&RUST),
+        (Language::Rust, true) => Some(&RUST_EVERY),
+        (Language::TypeScript | Language::JavaScript, false) => Some(&TS),
+        (Language::TypeScript | Language::JavaScript, true) => Some(&TS_EVERY),
         // `Language` is non-exhaustive for code outside the crate; a new language needs an analyzer here.
         _ => None,
     }
 }
 
 fn analyze(path: &Utf8Path, source: &str) -> Arc<FileAnalysis> {
-    analyzer_for(path).unwrap().analyze(path, source.to_owned()).unwrap()
+    analyzer_for(path, false).unwrap().analyze(path, source.to_owned()).unwrap()
 }
 
 /// `text` on one line, the way the Rust analyzer writes an `impl`'s name.
@@ -239,7 +247,9 @@ fn starts_at_declaration(language: Language, block: &CodeBlock, text: &str) -> b
             && rest.split(['(', '{', '[']).next().is_some_and(|path| path.contains('!'));
         return RUST_ITEM_STARTS.contains(&first_word(rest)) || macro_call;
     }
-    if block.parent.is_none() {
+    // A namespace's statements have the namespace (`other`, never named `default`) as their parent, and are not members.
+    let in_namespace = block.parent.as_ref().is_some_and(|p| p.kind == SymbolKind::Other && p.name != "default");
+    if block.parent.is_none() || in_namespace {
         return TS_STATEMENT_STARTS.contains(&first_word(rest));
     }
     // A member starts with modifiers, then its key: the name, a string, a computed key or a private name.
@@ -418,10 +428,12 @@ struct Totals {
     nested_blocks: usize,
 }
 
-/// Analyzes and checks one file as the pipeline reads it: bytes decoded lossily.
+/// Analyzes and checks one file as the pipeline reads it: bytes decoded lossily. The blocks `symbols` lists are checked
+/// too, and the totals count those.
 fn check_file(path: &Utf8Path, bytes: &[u8]) -> (Totals, Vec<Violation>) {
     let source = String::from_utf8_lossy(bytes);
-    let analysis = analyze(path, &source);
+    let mut found = violations(path, &source, &analyze(path, &source));
+    let analysis = analyzer_for(path, true).unwrap().analyze(path, source.to_string()).unwrap();
     let all = || analysis.blocks.iter().chain(&analysis.test_blocks);
     let rust = Language::of(path) == Some(Language::Rust);
     let totals = Totals {
@@ -430,7 +442,8 @@ fn check_file(path: &Utf8Path, bytes: &[u8]) -> (Totals, Vec<Violation>) {
         blocks: all().count(),
         nested_blocks: all().filter(|block| block.parent_index.is_some()).count(),
     };
-    (totals, violations(path, &source, &analysis))
+    found.extend(violations(path, &source, &analysis));
+    (totals, found)
 }
 
 fn check_tree(root: &Utf8Path) -> (Totals, Vec<Violation>) {
