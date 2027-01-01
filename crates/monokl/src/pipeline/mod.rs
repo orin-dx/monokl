@@ -1675,6 +1675,10 @@ class Foo {
     #[case(Degradation::Panicked, "parser panicked")]
     #[case(Degradation::ThreadUnavailable, "could not start a parse thread")]
     #[case(Degradation::TooDeep { depth: 9_000, cap: 8_000 }, "file nests too deeply to analyze (depth 9000, over the cap of 8000)")]
+    #[case(
+        Degradation::TooCostly { work: 9_000, cap: 8_000 },
+        "file too costly to parse: nested arrow function defaults (9000 bytes to read again, over the cap of 8000)"
+    )]
     fn a_degraded_file_names_its_reason_in_the_diagnostic(#[case] degradation: Degradation, #[case] message: &str) {
         let (_dir, root) = tree(&[("a.ts", "alpha\n")]);
         let registry = AnalyzerRegistry::new(vec![Arc::new(Canned {
