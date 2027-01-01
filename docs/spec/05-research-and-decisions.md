@@ -1,5 +1,7 @@
 # Research & Decisions Log (pre-implementation)
 
+**Closed.** This log takes no new entries. Fix a wrong spec claim in place, record a decision with a credible alternative as an ADR ([`docs/adr/`](../adr/README.md)), and put evidence in the PR description.
+
 Findings from a competitive deep-dive (colbymchenry/codegraph), follow-on research into ranking, eval methodology, scale targets, and language support (Rust/Python/Go/Java), and a Rust-idiom audit of the verbatim code in Parts 1-4 — run before any of this spec gets built, so assumptions get stress-tested on paper instead of in a PR review. Two compile-breaking gaps this audit found (a `LanguageAnalyzer` trait missing methods it's called with, and four `MonoklError` variants that were constructed but never declared) are fixed directly in [01-core-architecture.md](./01-core-architecture.md) and [03-multi-language-platform.md](./03-multi-language-platform.md) — this log records why.
 
 Part of the [monokl spec](./README.md).

@@ -14,10 +14,10 @@ MAX_BULLETS = 4
 # (pattern, what to say instead). Matched outside the frontmatter, case-insensitively.
 FORBIDDEN = [
     (r"\bharness\b", "the harness is repository-internal; say what was measured, e.g. 'measured on 222 sample questions'"),
-    (r"(?:§|\bsections?\s+\d)", "decision-log section numbers belong in docs/spec/05-research-and-decisions.md"),
+    (r"(?:§|\bsections?\s+\d)", "section numbers are repository-internal; they belong in the PR description"),
     (r"\b[\w-]+\.(?:py|sh)\b", "script names are repository-internal"),
-    (r"\bgrid of\b", "parameter grids belong in the decision log"),
-    (r"docs/(?:spec|adr|architecture)/", "repository doc paths belong in the decision log"),
+    (r"\bgrid of\b", "parameter grids belong in the PR description"),
+    (r"docs/(?:spec|adr|architecture)/", "repository doc paths belong in the PR description"),
 ]
 BULLET = re.compile(r"^\s*(?:[-*+]|\d+\.)\s")
 

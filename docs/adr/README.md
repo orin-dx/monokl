@@ -2,7 +2,7 @@
 
 Short, dated records of architectural decisions: ones that shape system structure, boundaries, or contracts other code depends on. Not a changelog, not a design doc. Comments, `ARCHITECTURE.md` and `docs/architecture/` explain what the code does.
 
-The spec's own decision log, [`docs/spec/05-research-and-decisions.md`](../spec/05-research-and-decisions.md), records how the spec was reached. ADRs record decisions made since, including any that depart from the spec.
+The spec's own decision log, [`docs/spec/05-research-and-decisions.md`](../spec/05-research-and-decisions.md), records how the spec was reached and is closed: it takes no new entries. ADRs record decisions made since, including any that depart from the spec.
 
 ## Index
 
