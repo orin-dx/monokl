@@ -40,7 +40,7 @@ flowchart TB
     style S8 fill:#fed7aa,stroke:#ea580c,color:#7c2d12
 ```
 
-`monokl symbols` reuses the first half: it canonicalizes and deduplicates the files it is given, analyzes each one an analyzer owns on the parse threads, and lists every block that declares a name, in path and start order. The agent layer caps the printed rows by `--max-tokens` and pages them with `--offset`.
+`monokl symbols` reuses the first half: it canonicalizes and deduplicates the files it is given, analyzes each one an analyzer owns on the parse threads, and lists every block that declares a name, in path and start order. Its analyzers are built with `every_declaration`, so they also extract the named declarations search leaves inside the block that holds them (short and bodiless members, data properties, associated items, what a namespace declares); search's analyzers are built with `new` and extract what they always did. The agent layer caps the printed rows by `--max-tokens` and pages them with `--offset`.
 
 `monokl extract` does the same for the files its `FILE:NAME` or `FILE:LINE` targets name, one file at a time, and returns the blocks, test code included, that declare the name or are the innermost to hold the line, each with the exact text of its span. A target that names no block of a cleanly parsed file is a `BlockNotFound` error. The agent layer pages whole blocks by `--max-tokens` and never cuts a `code` cell. `monokl count-tokens` is agent layer only: it applies the budget's estimate, one token per three bytes, to each file's size or to standard input.
 

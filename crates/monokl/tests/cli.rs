@@ -1340,6 +1340,106 @@ fn symbols_of_a_missing_file_fails_with_a_not_found_error_and_prints_no_rows() {
     );
 }
 
+fn symbols_fixture() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/symbols")
+}
+
+/// Every named declaration is listed, not only the blocks a search returns: class and `impl` members of one and two
+/// lines, bodiless methods, data properties, associated constants and types, the members of a class in a namespace and
+/// of a class expression, and the items of nested modules.
+#[test]
+fn symbols_lists_short_and_bodiless_members_and_what_namespaces_and_modules_declare() {
+    let output = monokl_in(&symbols_fixture(), &["symbols", "members.ts", "members.rs"]);
+    assert_eq!(stderr(&output), "");
+    assert!(output.status.success());
+    assert_eq!(
+        stdout(&output),
+        r#"symbols[37]{file,lineStart,lineEnd,nodeKind,parent,name,symbolSignature}:
+  members.rs,1,3,struct,null,Ledger,pub struct Ledger
+  members.rs,5,17,impl,null,Ledger,impl Ledger
+  members.rs,6,6,variable,impl Ledger,LIMIT,"pub const LIMIT: u64"
+  members.rs,8,8,method,impl Ledger,total,pub fn total(&self) -> u64
+  members.rs,10,11,method,impl Ledger,add,"pub fn add(&mut self, amount: u64)"
+  members.rs,13,16,method,impl Ledger,reset,pub fn reset(&mut self)
+  members.rs,19,23,interface,null,Store,pub trait Store
+  members.rs,20,20,typeAlias,interface Store,Key,type Key
+  members.rs,21,21,method,interface Store,get,"fn get(&self, key: Self::Key) -> Option<u64>"
+  members.rs,22,22,method,interface Store,has,"fn has(&self, key: Self::Key) -> bool"
+  members.rs,25,37,module,null,audit,pub mod audit
+  members.rs,26,28,function,module audit,check,pub fn check() -> bool
+  members.rs,30,36,module,module audit,deep,pub mod deep
+  members.rs,31,31,struct,module deep,Entry,pub struct Entry
+  members.rs,33,35,impl,module deep,Entry,impl Entry
+  members.rs,34,34,method,impl Entry,id,pub fn id(&self) -> u32
+  members.ts,1,17,class,null,Cart,null
+  members.ts,2,2,property,class Cart,items,"private items: string[]"
+  members.ts,3,3,property,class Cart,limit,static readonly limit
+  members.ts,5,5,method,class Cart,size,"get size(): number"
+  members.ts,7,8,method,class Cart,has,"has(item: string): boolean"
+  members.ts,10,13,method,class Cart,clear,"clear(): void"
+  members.ts,15,15,method,class Cart,notify,"notify(): void"
+  members.ts,16,16,method,class Cart,notify,"notify(): void"
+  members.ts,19,21,class,null,Shape,null
+  members.ts,20,20,method,class Shape,area,"abstract area(): number"
+  members.ts,23,38,other,null,Checkout,null
+  members.ts,24,29,class,other Checkout,Session,null
+  members.ts,25,25,method,class Session,start,"start(): void"
+  members.ts,26,28,method,class Session,finish,"finish(): void"
+  members.ts,31,33,function,other Checkout,total,"function total(): number"
+  members.ts,35,37,other,other Checkout,Internal,null
+  members.ts,40,42,variable,null,Store,null
+  members.ts,41,41,method,variable Store,load,load()
+  members.ts,44,50,variable,null,api,null
+  members.ts,45,45,method,variable api,fetch,fetch()
+  members.ts,46,48,property,variable api,post,"post: () =>"
+"#
+    );
+}
+
+/// A member of test code that search would not split out is listed with `--tests`, under the test module's `impl`.
+#[test]
+fn symbols_lists_a_test_member_with_tests() {
+    let output = monokl_in(&symbols_fixture(), &["symbols", "members.rs", "--tests"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        r#"symbols[19]{file,lineStart,lineEnd,nodeKind,parent,name,symbolSignature}:
+  members.rs,1,3,struct,null,Ledger,pub struct Ledger
+  members.rs,5,17,impl,null,Ledger,impl Ledger
+  members.rs,6,6,variable,impl Ledger,LIMIT,"pub const LIMIT: u64"
+  members.rs,8,8,method,impl Ledger,total,pub fn total(&self) -> u64
+  members.rs,10,11,method,impl Ledger,add,"pub fn add(&mut self, amount: u64)"
+  members.rs,13,16,method,impl Ledger,reset,pub fn reset(&mut self)
+  members.rs,19,23,interface,null,Store,pub trait Store
+  members.rs,20,20,typeAlias,interface Store,Key,type Key
+  members.rs,21,21,method,interface Store,get,"fn get(&self, key: Self::Key) -> Option<u64>"
+  members.rs,22,22,method,interface Store,has,"fn has(&self, key: Self::Key) -> bool"
+  members.rs,25,37,module,null,audit,pub mod audit
+  members.rs,26,28,function,module audit,check,pub fn check() -> bool
+  members.rs,30,36,module,module audit,deep,pub mod deep
+  members.rs,31,31,struct,module deep,Entry,pub struct Entry
+  members.rs,33,35,impl,module deep,Entry,impl Entry
+  members.rs,34,34,method,impl Entry,id,pub fn id(&self) -> u32
+  members.rs,39,44,module,null,tests,mod tests
+  members.rs,41,43,impl,module tests,"super::Ledger","impl super::Ledger"
+  members.rs,42,42,variable,"impl super::Ledger",SEED,"const SEED: u64"
+"#
+    );
+}
+
+/// `search` returns the same blocks as before: a two-line method is found through the class that holds it.
+#[test]
+fn search_finds_a_short_member_through_the_class_that_holds_it() {
+    let output = monokl_in(&symbols_fixture(), &["search", "includes", "."]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        r#"search[1]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevance}:
+  members.ts,1,17,class,null,null,"8: return this.items.includes(item); }",100
+"#
+    );
+}
+
 #[test]
 fn symbols_with_no_file_is_a_usage_error() {
     let output = monokl(&["symbols"]);
