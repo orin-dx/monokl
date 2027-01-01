@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01SsSENrW5Ph9Qb7N3FzzgWH",
+  "agent_id": "a329f6753f1b9bf66",
+  "task_description": "Find and fix search's top loss",
+  "token_usage": {
+    "input_tokens": 164,
+    "cache_creation_tokens": 219490,
+    "cache_read_tokens": 12796935,
+    "output_tokens": 56942,
+    "api_call_count": 82
+  },
+  "started_at": "2027-01-01T13:22:25.275434-08:00",
+  "completed_at": "2027-01-01T13:51:01.654973-08:00"
+}
