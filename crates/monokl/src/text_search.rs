@@ -132,6 +132,9 @@ pub struct TextSearchResult {
     /// How many files of a language monokl analyzes ([`Language::of`]) were skipped as binary because they hold a NUL
     /// byte. Other binary files, such as images, are skipped without a count.
     pub binary_sources: u64,
+    /// How many symbolic links the walk reached below the root, to a file, a directory or nothing. None is followed or
+    /// searched.
+    pub symlinks: u64,
     /// Set when [`TextSearchOptions::deadline`] passed before every file was searched.
     pub incomplete: Option<Incomplete>,
 }
@@ -152,7 +155,8 @@ pub struct Incomplete {
 /// anchor at the line's start and end in LF and CRLF files alike, and a pattern for `\n` matches no line.
 ///
 /// Each directory's entries are visited in byte order of their file names, so the result is the same on every run.
-/// Symbolic links are neither followed nor searched. Binary files (any NUL byte) are skipped, even when a matching line
+/// Symbolic links below `root` are neither followed nor searched, and are counted in
+/// [`symlinks`](TextSearchResult::symlinks). Binary files (any NUL byte) are skipped, even when a matching line
 /// is also not UTF-8; those of an analyzed language are counted in [`binary_sources`](TextSearchResult::binary_sources).
 /// A matching line that is not UTF-8 is a hit with each invalid byte sequence replaced by U+FFFD. A file that cannot be read, and any walk failure below `root`, go in
 /// [`unreadable`](TextSearchResult::unreadable) and the search continues. No patterns
@@ -356,7 +360,13 @@ pub(crate) fn search_in_batches_with(
         if let Some(err) = entry.error() {
             collect_walk_error(err, &mut items);
         }
-        if !entry.file_type().is_some_and(|file_type| file_type.is_file()) {
+        let Some(file_type) = entry.file_type() else { continue };
+        if file_type.is_symlink() {
+            // A root named through a symlink is followed; a link below it, to a file or a directory, never is.
+            result.symlinks += u64::from(entry.depth() > 0);
+            continue;
+        }
+        if !file_type.is_file() {
             continue;
         }
         let path = match Utf8PathBuf::from_path_buf(entry.into_path()) {
@@ -2740,12 +2750,12 @@ mod tests {
         let link = root.join("link");
         std::os::unix::fs::symlink(root.join("real"), &link).unwrap();
         let result = search_files(&link, &["alpha"], &TextSearchOptions::default()).unwrap();
-        assert_eq!(result.hits, hits(&link, &[("a.ts", vec![hit(1, "alpha")])]));
+        assert_eq!((result.hits, result.symlinks), (hits(&link, &[("a.ts", vec![hit(1, "alpha")])]), 0));
     }
 
     #[cfg(unix)]
     #[test]
-    fn symlinks_are_neither_followed_nor_counted() {
+    fn symlinks_are_counted_and_not_followed() {
         let (_dir, root) = tree(&[("a.ts", b"alpha\n"), ("dir/b.ts", b"alpha\n")]);
         std::os::unix::fs::symlink(root.join("a.ts"), root.join("file-link.ts")).unwrap();
         std::os::unix::fs::symlink(root.join("dir"), root.join("dir-link")).unwrap();
@@ -2756,6 +2766,26 @@ mod tests {
             TextSearchResult {
                 hits: hits(&root, &[("a.ts", vec![hit(1, "alpha")]), ("dir/b.ts", vec![hit(1, "alpha")])]),
                 files_total: 2,
+                symlinks: 3,
+                ..TextSearchResult::default()
+            }
+        );
+    }
+
+    /// Only links the walk reaches are counted: none inside a hidden or ignored directory, which is never entered.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_in_a_directory_the_walk_skips_is_not_counted() {
+        let (_dir, root) =
+            tree(&[(".gitignore", b"built/\n"), ("a.ts", b"alpha\n"), ("built/x.ts", b""), (".hidden/y.ts", b"")]);
+        std::os::unix::fs::symlink(root.join("a.ts"), root.join("built/link.ts")).unwrap();
+        std::os::unix::fs::symlink(root.join("a.ts"), root.join(".hidden/link.ts")).unwrap();
+        let result = search_files(&root, &["alpha"], &TextSearchOptions::default()).unwrap();
+        assert_eq!(
+            result,
+            TextSearchResult {
+                hits: hits(&root, &[("a.ts", vec![hit(1, "alpha")])]),
+                files_total: 1,
                 ..TextSearchResult::default()
             }
         );

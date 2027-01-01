@@ -983,6 +983,37 @@ fn files_over_the_size_limit_are_skipped_and_reported_in_one_line() {
     assert!(!text.contains("big_a.ts,1"), "got: {text}");
 }
 
+/// Searches `needle` in a project of `a.ts` and `dir/b.ts` with a symlink named after each of `links` pointing at
+/// its target, and returns stdout.
+#[cfg(unix)]
+fn search_with_symlinks(links: &[(&str, &str)]) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.ts"), "export const needle = 1;\n").unwrap();
+    std::fs::create_dir(dir.path().join("dir")).unwrap();
+    std::fs::write(dir.path().join("dir/b.ts"), "export const needle = 2;\n").unwrap();
+    for (link, target) in links {
+        std::os::unix::fs::symlink(target, dir.path().join(link)).unwrap();
+    }
+    let output = monokl_in(dir.path(), &["search", "needle", "."]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    stdout(&output)
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinks_to_a_file_and_a_directory_are_counted_and_not_followed() {
+    let rows = "search[2]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevance}:\n  \
+                a.ts,1,1,variable,null,null,\"1: export const needle = 1;\",100\n  \
+                dir/b.ts,1,1,variable,null,null,\"1: export const needle = 2;\",100\n";
+    let one = format!("{rows}help[1]: \"1 symlink skipped: not followed\"\n");
+    assert_eq!(search_with_symlinks(&[("file-link.ts", "a.ts")]), one);
+    assert_eq!(search_with_symlinks(&[("dir-link", "dir")]), one);
+    assert_eq!(
+        search_with_symlinks(&[("file-link.ts", "a.ts"), ("dir-link", "dir")]),
+        format!("{rows}help[1]: \"2 symlinks skipped: not followed\"\n")
+    );
+}
+
 /// A project of `files` source files with the extension `ext`, each declaring `per_file` functions whose names hold the
 /// word `item`, so one query matches every block.
 fn project_of_items(ext: &str, files: usize, per_file: usize) -> tempfile::TempDir {
