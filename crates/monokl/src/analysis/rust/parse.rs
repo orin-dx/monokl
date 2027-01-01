@@ -3,6 +3,7 @@
 //! The parse owns its syntax tree. Everything leaving this module is owned data, so no tree node escapes.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use camino::Utf8Path;
 use ra_ap_syntax::ast::{self, AstNode, HasAttrs, HasModuleItem, HasName};
@@ -11,7 +12,7 @@ use ra_ap_syntax::{Edition, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, Tex
 use crate::analysis::nesting::{self, Syntax};
 use crate::analysis::parse_stack::on_parse_stack;
 use crate::analysis::{Degradation, block_head_len};
-use crate::types::{CodeBlock, ParentContext, SymbolKind};
+use crate::types::{BlockCode, CodeBlock, ParentContext, SymbolKind};
 
 /// The fewest lines an `impl` or trait method needs to get a block of its own. A shorter one is a stub or accessor
 /// that the block holding it already shows whole.
@@ -71,7 +72,8 @@ fn parse_and_extract(path: &Utf8Path, source: &str) -> Extraction {
     let Some(file) = SourceFile::cast(parse.syntax_node()) else {
         return Extraction::degraded(Degradation::Panicked);
     };
-    let mut walker = Walker { path, source, lines: LineIndex::new(source), recorded: Vec::new() };
+    let mut walker =
+        Walker { path, source, shared: Arc::from(source), lines: LineIndex::new(source), recorded: Vec::new() };
     let file_is_test = file.attrs().any(|attr| attr.excl_token().is_some() && is_test_attr(&attr));
     walker.items(file.items(), None, file_is_test);
     walker.finish(had_parse_errors)
@@ -114,6 +116,8 @@ struct Holder {
 struct Walker<'s> {
     path: &'s Utf8Path,
     source: &'s str,
+    /// The source again, which every block's code is a range of.
+    shared: Arc<str>,
     lines: LineIndex,
     /// Every block in the order it was found, with whether it is test code. A block's `parent_index` is its parent's
     /// position here until [`Walker::finish`] splits the list.
@@ -225,7 +229,8 @@ impl Walker<'_> {
             span: usize::from(range.start())..usize::from(range.end()),
             parent_index: holder.map(|holder| holder.block),
             name,
-            code: self.text(range).to_owned(),
+            code: BlockCode::new(Arc::clone(&self.shared), usize::from(range.start())..usize::from(range.end()))
+                .unwrap_or_default(),
             symbol_signature: Some(signature),
             signature_span: Some(head),
             where_start,

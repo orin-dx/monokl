@@ -619,13 +619,13 @@ fn a_span_that_starts_inside_the_declaration_is_reported() {
     let found = tampered("a.rs", RUST_SAMPLE, |blocks| {
         let block = &mut blocks[2];
         block.span.start += 3;
-        block.code = RUST_SAMPLE[block.span.clone()].to_owned();
+        block.code = RUST_SAMPLE[block.span.clone()].into();
     });
     assert!(kinds(&found).contains(&Invariant::StartsAtDeclaration), "{}", render(&found));
     let found = tampered("a.ts", TS_SAMPLE, |blocks| {
         let block = &mut blocks[1];
         block.span.start += 1;
-        block.code = TS_SAMPLE[block.span.clone()].to_owned();
+        block.code = TS_SAMPLE[block.span.clone()].into();
     });
     assert!(kinds(&found).contains(&Invariant::StartsAtDeclaration), "{}", render(&found));
 }
@@ -732,7 +732,7 @@ fn blocks_that_partly_overlap_are_reported() {
     let found = tampered("a.ts", TS_SAMPLE, |blocks| {
         let next = blocks[2].span.start;
         blocks[1].span.end = next + 10;
-        blocks[1].code = TS_SAMPLE[blocks[1].span.clone()].to_owned();
+        blocks[1].code = TS_SAMPLE[blocks[1].span.clone()].into();
     });
     assert!(kinds(&found).contains(&Invariant::NoPartialOverlap), "{}", render(&found));
 }

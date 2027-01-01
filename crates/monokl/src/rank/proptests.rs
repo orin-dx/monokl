@@ -27,7 +27,7 @@ fn input_block() -> impl Strategy<Value = (CodeBlock, Vec<String>)> {
                 node_kind,
                 span: 0..code.len(),
                 parent_index: None,
-                code: code.to_string(),
+                code: code.into(),
                 symbol_signature: None,
                 signature_span: None,
                 where_start: None,
@@ -55,7 +55,7 @@ fn tie_keys(r: &RankedBlock) -> (&Utf8PathBuf, usize, usize, SymbolKind, &str) {
 
 fn full_key(r: &RankedBlock) -> (Utf8PathBuf, usize, usize, SymbolKind, String, u64, usize) {
     let b = &r.block;
-    (b.file.clone(), b.line_start, b.line_end, b.node_kind, b.code.clone(), r.final_score.to_bits(), r.rank)
+    (b.file.clone(), b.line_start, b.line_end, b.node_kind, b.code.to_string(), r.final_score.to_bits(), r.rank)
 }
 
 proptest! {

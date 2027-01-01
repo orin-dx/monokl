@@ -13,7 +13,7 @@ fn ranked(file: &str, span: Range<usize>, parent: Option<ParentContext>) -> Rank
             node_kind: SymbolKind::Method,
             span,
             parent_index: None,
-            code: String::new(),
+            code: "".into(),
             symbol_signature: None,
             signature_span: None,
             where_start: None,

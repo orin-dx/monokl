@@ -43,7 +43,7 @@ use crate::types::{CodeBlock, RankedBlock};
 ///     node_kind: SymbolKind::Function,
 ///     span: 0..code.len(),
 ///     parent_index: None,
-///     code: code.to_string(),
+///     code: code.into(),
 ///     symbol_signature: None,
 ///     signature_span: None,
 ///     where_start: None,
@@ -147,7 +147,7 @@ mod tests {
             node_kind,
             span: 0..0,
             parent_index: None,
-            code: String::new(),
+            code: "".into(),
             symbol_signature: None,
             signature_span: None,
             where_start: None,
@@ -195,7 +195,7 @@ mod tests {
             let input: Vec<_> = (0..count)
                 .map(|index| {
                     let mut b = block(&format!("src/f{index}.ts"), 1, 5, SymbolKind::Function, Vec::new());
-                    b.code = format!("function handle{index}() {{ return needle; }}");
+                    b.code = format!("function handle{index}() {{ return needle; }}").into();
                     (b, tokens(&["needle", "handle"]))
                 })
                 .collect();
@@ -278,7 +278,7 @@ mod tests {
             .iter()
             .map(|r| {
                 let b = &r.block;
-                (b.file.to_string(), b.line_start, b.line_end, b.node_kind, b.code.clone(), r.final_score, r.rank)
+                (b.file.to_string(), b.line_start, b.line_end, b.node_kind, b.code.to_string(), r.final_score, r.rank)
             })
             .collect()
     }
@@ -292,7 +292,7 @@ mod tests {
         code: &str,
     ) -> (CodeBlock, Vec<String>) {
         let mut b = block(file, line_start, line_end, kind, vec![]);
-        b.code = code.to_string();
+        b.code = code.into();
         (b, tokens(&["other"]))
     }
 
@@ -518,7 +518,7 @@ mod tests {
         let function = |file: &str, name: &str, code: &str| {
             let mut b = block(file, 1, 3, SymbolKind::Function, vec![]);
             b.name = Some(name.to_string());
-            b.code = code.to_string();
+            b.code = code.into();
             b
         };
         let blocks = vec![
