@@ -1,0 +1,54 @@
+{
+  "cli_version": "0.14.2-nightly.202612300615.dfdbf256a",
+  "checkpoint_id": "01MB7ADSD2Z2W6FPXZDCQ9RPWT",
+  "strategy": "manual-commit",
+  "branch": "perf/tokenizer-single-pass",
+  "checkpoints_count": 7,
+  "files_touched": [
+    ".changeset/large-result-sets.md",
+    ".changeset/nested-arrow-defaults.md",
+    ".changeset/query-length-limit.md",
+    "README.md",
+    "crates/monokl/src/analysis/file_analysis.rs",
+    "crates/monokl/src/analysis/nesting.rs",
+    "crates/monokl/src/analysis/nesting_tests.rs",
+    "crates/monokl/src/analysis/ts/mod.rs",
+    "crates/monokl/src/analysis/ts/parse.rs",
+    "crates/monokl/src/budget.rs",
+    "crates/monokl/src/cli.rs",
+    "crates/monokl/src/error.rs",
+    "crates/monokl/src/output/agent.rs",
+    "crates/monokl/src/pipeline/mod.rs",
+    "crates/monokl/tests/cli.rs",
+    "docs/adr/0004-search-stays-stateless-and-every-stage-has-a-stated-bound.md",
+    "docs/architecture/error-taxonomy.md",
+    "docs/architecture/query-and-ranking.md",
+    "docs/spec/05-research-and-decisions.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "redaction": {
+    "replacements": 243,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 243,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "written_by_commits": [
+    "bad7fb58d986a6ec4354b1cf6ca4bdcfe3ba5e52"
+  ]
+}
