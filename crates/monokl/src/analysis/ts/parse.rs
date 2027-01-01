@@ -9,10 +9,10 @@ use camino::Utf8Path;
 use oxc_allocator::Allocator;
 use oxc_ast::StaticPropertyName;
 use oxc_ast::ast::{
-    ArrowFunctionBody, BindingIdentifier, BindingPattern, Class, ClassElement, Declaration,
+    AccessorProperty, ArrowFunctionBody, BindingIdentifier, BindingPattern, Class, ClassElement, Declaration,
     ExportDefaultDeclarationKind, Expression, Function, MethodDefinition, MethodDefinitionKind, ObjectExpression,
     ObjectMethodProperty, ObjectProperty, ObjectPropertyKind, PropertyDefinition, PropertyKey, Statement,
-    VariableDeclaration,
+    TSNamespaceDeclarationBody, VariableDeclaration,
 };
 use oxc_parser::{ParseOptions, Parser};
 use oxc_span::{GetSpan, SourceType, Span};
@@ -22,8 +22,8 @@ use crate::analysis::parse_stack::on_parse_stack;
 use crate::analysis::{Degradation, block_head_len};
 use crate::types::{BlockCode, CodeBlock, ParentContext, SymbolKind};
 
-/// The fewest lines a class or object member needs to get a block of its own. A shorter one is a stub or accessor that
-/// the block holding it already shows whole.
+/// The fewest lines a class or object member needs to get a block of its own, unless every declaration is extracted. A
+/// shorter one is a stub or accessor that the block holding it already shows whole.
 const MIN_MEMBER_LINES: usize = 3;
 
 /// The longest source that is parsed. Parse time and memory grow with the length, not with the stack, so this is chosen
@@ -60,13 +60,14 @@ impl Extraction {
     }
 }
 
-/// Extracts the blocks of `source`.
+/// Extracts the blocks of `source`: the blocks a search returns, or with `every_declaration` also a block for each
+/// named declaration those leave inside another block (see [`TsAnalyzer::every_declaration`](super::TsAnalyzer)).
 ///
 /// A file too long, nested too deeply for the parse stack or too costly to parse is [`Extraction::degraded`] without
 /// being parsed, and so is one whose parse or extraction panics. The scan that rejects the nesting and the cost is
 /// linear in the length, and the parse runs on a stack of one fixed size, so what a file can cost is bounded by these
 /// limits and not by its contents.
-pub(super) fn extract(path: &Utf8Path, source: &str) -> Extraction {
+pub(super) fn extract(path: &Utf8Path, source: &str, every_declaration: bool) -> Extraction {
     if source.len() > MAX_PARSED_SOURCE_LEN {
         return Extraction::degraded(Degradation::TooLarge { bytes: source.len(), cap: MAX_PARSED_SOURCE_LEN });
     }
@@ -74,13 +75,13 @@ pub(super) fn extract(path: &Utf8Path, source: &str) -> Extraction {
     if let Err(degradation) = nesting::check_bounded(source, syntax, MAX_NESTING_LEVELS, MAX_SPECULATIVE_WORK) {
         return Extraction::degraded(degradation);
     }
-    on_parse_stack(|| parse_and_extract(path, source)).unwrap_or_else(Extraction::degraded)
+    on_parse_stack(|| parse_and_extract(path, source, every_declaration)).unwrap_or_else(Extraction::degraded)
 }
 
-/// Parses and extracts on the calling thread, for a test that supplies its own stack.
+/// Parses and extracts every declaration on the calling thread, for a test that supplies its own stack.
 #[cfg(all(test, feature = "lang-rust"))]
 pub(super) fn parse_here(path: &Utf8Path, source: &str) {
-    drop(parse_and_extract(path, source));
+    drop(parse_and_extract(path, source, true));
 }
 
 /// JavaScript files may hold JSX whatever their extension; TypeScript files only in `.tsx`, since `<T>x` is a cast
@@ -90,7 +91,7 @@ fn source_type_for(path: &Utf8Path) -> SourceType {
     if source_type.is_javascript() { source_type.with_jsx(true) } else { source_type }
 }
 
-fn parse_and_extract(path: &Utf8Path, source: &str) -> Extraction {
+fn parse_and_extract(path: &Utf8Path, source: &str, every_declaration: bool) -> Extraction {
     let allocator = Allocator::default();
     // Parentheses carry no meaning here and a `ParenthesizedExpression` node would only add a level to every walk.
     let options = ParseOptions { preserve_parens: false, ..ParseOptions::default() };
@@ -103,10 +104,11 @@ fn parse_and_extract(path: &Utf8Path, source: &str) -> Extraction {
         source,
         shared: Arc::from(source),
         lines: LineIndex::new(source),
+        every_declaration,
         out: Extraction::default(),
     };
     for statement in &parsed.program.body {
-        extractor.statement(statement);
+        extractor.statement(statement, None);
     }
     Extraction { had_parse_errors, ..extractor.out }
 }
@@ -151,6 +153,8 @@ struct Extractor<'s> {
     /// The source again, which every block's code is a range of.
     shared: Arc<str>,
     lines: LineIndex,
+    /// Extract a block for every named declaration, not only the ones a search returns.
+    every_declaration: bool,
     out: Extraction,
 }
 
@@ -159,9 +163,25 @@ impl Extractor<'_> {
         self.source.get(span.start as usize..span.end as usize).unwrap_or_default()
     }
 
-    fn statement(&mut self, statement: &Statement<'_>) {
-        if let Some(block) = self.block(statement) {
-            self.member_blocks(statement, block);
+    /// Pushes the blocks of a statement at the top level of the file, or with `holder` at the top level of the namespace
+    /// or module it names.
+    fn statement(&mut self, statement: &Statement<'_>, holder: Option<&Holder>) {
+        let Some(block) = self.block(statement, holder) else { return };
+        self.member_blocks(statement, block);
+        if self.every_declaration && holder.is_none() {
+            self.namespace_blocks(statement, block);
+        }
+    }
+
+    /// Pushes the blocks of what a top-level namespace or module declares, after its own block at `block`. A namespace
+    /// inside it gets a block, and what that one declares is reached through it: each byte of the file is then copied
+    /// into a few blocks at most, however deep the namespaces nest.
+    fn namespace_blocks(&mut self, statement: &Statement<'_>, block: usize) {
+        let Some(body) = namespace_body(statement) else { return };
+        let Some(CodeBlock { node_kind, name: Some(name), .. }) = self.out.blocks.get(block) else { return };
+        let holder = Holder { context: ParentContext { kind: *node_kind, name: name.clone() }, block };
+        for statement in body {
+            self.statement(statement, Some(&holder));
         }
     }
 
@@ -204,10 +224,11 @@ impl Extractor<'_> {
         Signature { text, head: head_start as usize..head_end as usize }
     }
 
-    /// Pushes the block of a top-level statement and returns its position in the block list, or `None` when the
-    /// statement makes none.
-    fn block(&mut self, statement: &Statement<'_>) -> Option<usize> {
-        let node_kind = statement_kind(statement)?;
+    /// Pushes the block of a top-level statement, or of one inside the namespace `holder`, and returns its position in
+    /// the block list, or `None` when the statement makes none.
+    fn block(&mut self, statement: &Statement<'_>, holder: Option<&Holder>) -> Option<usize> {
+        let namespace = || (self.every_declaration && is_namespace(statement)).then_some(SymbolKind::Other);
+        let node_kind = statement_kind(statement).or_else(namespace)?;
         if matches!(statement, Statement::ImportDeclaration(_)) {
             return None;
         }
@@ -215,7 +236,7 @@ impl Extractor<'_> {
             (SymbolKind::Function, Some(function)) => Some(self.function_signature(statement.span(), function)),
             _ => None,
         };
-        self.push_block(statement.span(), node_kind, statement_name(statement), signature, None)
+        self.push_block(statement.span(), node_kind, statement_name(statement), signature, holder)
     }
 
     /// Pushes a block over `span` and returns its position in the block list, unless it holds nothing but whitespace.
@@ -252,26 +273,40 @@ impl Extractor<'_> {
 
     /// Pushes a block for each long member of the named class or object literal that a top-level or exported statement
     /// holds, after the statement's own block, which is at `block` in the block list. An anonymous class has no name to
-    /// give its members as a parent, so it gets none.
+    /// give its members as a parent, so it gets none. With every declaration, a class expression bound to a name
+    /// (`const Store = class { ... }`) gives its members that name as a parent, as an object literal does.
     fn member_blocks(&mut self, statement: &Statement<'_>, block: usize) {
-        if let Some(class) = statement_class(statement) {
-            self.class_member_blocks(class, block);
+        if let Some(class) = statement_class(statement)
+            && let Some(id) = &class.id
+        {
+            let context = ParentContext { kind: SymbolKind::Class, name: id.name.as_str().to_owned() };
+            self.class_member_blocks(class, &Holder { context, block });
         }
-        for (context, object) in Self::statement_objects(statement) {
+        for (context, value) in Self::statement_values(statement) {
             let parent = Holder { context, block };
-            for property in &object.properties {
-                match property {
-                    ObjectPropertyKind::ObjectProperty(property) => self.object_property_block(property, &parent),
-                    ObjectPropertyKind::MethodProperty(method) => self.object_method_block(method, &parent),
-                    ObjectPropertyKind::SpreadProperty(_) => {}
-                }
+            if let Some(object) = object_literal(value) {
+                self.object_member_blocks(object, &parent);
+            } else if let Expression::ClassExpression(class) = value
+                && self.every_declaration
+            {
+                self.class_member_blocks(class, &parent);
             }
         }
     }
 
-    /// The object literals a top-level or exported statement binds to a name, each with the parent its members get: the
+    fn object_member_blocks(&mut self, object: &ObjectExpression<'_>, parent: &Holder) {
+        for property in &object.properties {
+            match property {
+                ObjectPropertyKind::ObjectProperty(property) => self.object_property_block(property, parent),
+                ObjectPropertyKind::MethodProperty(method) => self.object_method_block(method, parent),
+                ObjectPropertyKind::SpreadProperty(_) => {}
+            }
+        }
+    }
+
+    /// The values a top-level or exported statement binds to a name, each with the parent its members get: the
     /// declarator's name for `const api = { ... }`, `default` for `export default { ... }`.
-    fn statement_objects<'a, 'b>(statement: &'b Statement<'a>) -> Vec<(ParentContext, &'b ObjectExpression<'a>)> {
+    fn statement_values<'a, 'b>(statement: &'b Statement<'a>) -> Vec<(ParentContext, &'b Expression<'a>)> {
         let declaration = match statement {
             Statement::VariableDeclaration(declaration) => Some(&**declaration),
             Statement::ExportDeclaration(export) => match &export.declaration {
@@ -286,54 +321,76 @@ impl Extractor<'_> {
                 .iter()
                 .filter_map(|declarator| {
                     let BindingPattern::BindingIdentifier(id) = &declarator.id else { return None };
-                    let object = object_literal(declarator.init.as_ref()?)?;
                     let parent = ParentContext { kind: SymbolKind::Variable, name: id.name.as_str().to_owned() };
-                    Some((parent, object))
+                    Some((parent, declarator.init.as_ref()?))
                 })
                 .collect();
         }
         let Statement::ExportDefaultDeclaration(export) = statement else { return Vec::new() };
-        let Some(object) = export.declaration.as_expression().and_then(object_literal) else { return Vec::new() };
+        let Some(value) = export.declaration.as_expression() else { return Vec::new() };
         let parent = ParentContext { kind: SymbolKind::Other, name: "default".to_owned() };
-        vec![(parent, object)]
+        vec![(parent, value)]
     }
 
-    /// A method, constructor or function-valued property of a named class.
-    fn class_member_blocks(&mut self, class: &Class<'_>, block: usize) {
-        let Some(id) = &class.id else { return };
-        let context = ParentContext { kind: SymbolKind::Class, name: id.name.as_str().to_owned() };
-        let parent = Holder { context, block };
+    /// A method, constructor or function-valued property of a class, and with every declaration any other named member
+    /// but a static block or an index signature.
+    fn class_member_blocks(&mut self, class: &Class<'_>, parent: &Holder) {
         for element in &class.body.body {
             match element {
-                ClassElement::MethodDefinition(method) => self.method_block(method, &parent),
-                ClassElement::PropertyDefinition(property) => self.property_block(property, &parent),
-                ClassElement::StaticBlock(_)
-                | ClassElement::AccessorProperty(_)
-                | ClassElement::TSIndexSignature(_) => {}
+                ClassElement::MethodDefinition(method) => self.method_block(method, parent),
+                ClassElement::PropertyDefinition(property) => self.property_block(property, parent),
+                ClassElement::AccessorProperty(property) => self.accessor_block(property, parent),
+                ClassElement::StaticBlock(_) | ClassElement::TSIndexSignature(_) => {}
             }
         }
     }
 
     /// A method with a body: `async f(a: A): B { ... }`. Getters and setters are methods; a signature without a body
-    /// (an overload or an abstract method) is not.
+    /// (an overload or an abstract method) is one only with every declaration.
     fn method_block(&mut self, method: &MethodDefinition<'_>, parent: &Holder) {
-        let Some(body) = &method.value.body else { return };
         let node_kind = match method.kind {
             MethodDefinitionKind::Constructor => SymbolKind::Constructor,
             MethodDefinitionKind::Method | MethodDefinitionKind::Get | MethodDefinitionKind::Set => SymbolKind::Method,
         };
         let head_start = method.decorators.last().map_or(method.span.start, |d| d.span.end);
-        let signature = self.member_signature(head_start, Body { span: body.span, is_block: true });
+        let signature = match &method.value.body {
+            Some(body) => self.member_signature(head_start, Body { span: body.span, is_block: true }),
+            None if self.every_declaration => {
+                self.signature(Span::new(head_start, method.span.end), head_start, method.span.end)
+            }
+            None => return,
+        };
         self.member_block(method.span, node_kind, key_name(&method.key), signature, parent);
     }
 
     /// A property holding an arrow or function expression: `handle = async (req) => { ... }`. Any other value is data,
-    /// which the class block shows well enough.
+    /// which the class block shows well enough, so it gets a block only with every declaration.
     fn property_block(&mut self, property: &PropertyDefinition<'_>, parent: &Holder) {
-        let Some(body) = property.value.as_ref().and_then(function_body) else { return };
         let head_start = property.decorators.last().map_or(property.span.start, |d| d.span.end);
-        let signature = self.member_signature(head_start, body);
+        let signature = match property.value.as_ref().and_then(function_body) {
+            Some(body) => self.member_signature(head_start, body),
+            None if self.every_declaration => self.data_signature(head_start, property.value.as_ref(), property.span),
+            None => return,
+        };
         self.member_block(property.span, SymbolKind::Property, key_name(&property.key), signature, parent);
+    }
+
+    /// An auto-accessor (`accessor count = 0`), which gets a block only with every declaration.
+    fn accessor_block(&mut self, property: &AccessorProperty<'_>, parent: &Holder) {
+        if !self.every_declaration {
+            return;
+        }
+        let head_start = property.decorators.last().map_or(property.span.start, |d| d.span.end);
+        let signature = self.data_signature(head_start, property.value.as_ref(), property.span);
+        self.member_block(property.span, SymbolKind::Property, key_name(&property.key), signature, parent);
+    }
+
+    /// The signature of a member holding data: its text up to the value (`private total: number`), or all of it
+    /// without a value.
+    fn data_signature(&self, head_start: u32, value: Option<&Expression<'_>>, span: Span) -> Signature {
+        let end = value.map_or(span.end, |value| value.span().start);
+        let Signature { text, head } = self.signature(Span::new(head_start, end), head_start, end);
+        Signature { text: text.trim_end_matches('=').trim_end().to_owned(), head }
     }
 
     /// An object property that holds an arrow or function expression (`f: () => { ... }`). Any other value is data,
@@ -360,7 +417,7 @@ impl Extractor<'_> {
         parent: &Holder,
     ) {
         let lines = self.lines.line(span.end) - self.lines.line(span.start) + 1;
-        if lines >= MIN_MEMBER_LINES {
+        if self.every_declaration || lines >= MIN_MEMBER_LINES {
             self.push_block(span, node_kind, name.map(Cow::into_owned), Some(signature), Some(parent));
         }
     }
@@ -403,6 +460,8 @@ fn statement_name(statement: &Statement<'_>) -> Option<String> {
         Statement::TSInterfaceDeclaration(declaration) => binding_name(Some(&declaration.id)),
         Statement::TSTypeAliasDeclaration(declaration) => binding_name(Some(&declaration.id)),
         Statement::TSEnumDeclaration(declaration) => binding_name(Some(&declaration.id)),
+        Statement::TSNamespaceDeclaration(declaration) => binding_name(Some(&declaration.id)),
+        Statement::TSExternalModuleDeclaration(declaration) => declaration.id.value.as_str().map(str::to_owned),
         Statement::VariableDeclaration(declaration) => variable_name(declaration),
         Statement::ExportDeclaration(export) => declaration_name(&export.declaration),
         Statement::ExportDefaultDeclaration(export) => match &export.declaration {
@@ -489,6 +548,35 @@ fn object_literal<'a, 'b>(expression: &'b Expression<'a>) -> Option<&'b ObjectEx
     }
 }
 
+/// Whether a statement declares a namespace or a module with a name, which makes a block only with every declaration
+/// unless it is exported.
+fn is_namespace(statement: &Statement<'_>) -> bool {
+    matches!(statement, Statement::TSNamespaceDeclaration(_) | Statement::TSExternalModuleDeclaration(_))
+}
+
+/// The statements of the namespace or module a statement declares, directly or through `export`, with a dotted name's
+/// inner namespaces looked through (`namespace a.b { ... }`). `None` for one without a body.
+fn namespace_body<'a, 'b>(statement: &'b Statement<'a>) -> Option<&'b [Statement<'a>]> {
+    let mut namespace = match statement {
+        Statement::TSNamespaceDeclaration(namespace) => namespace,
+        Statement::TSExternalModuleDeclaration(module) => return module.body.as_ref().map(|body| body.body.as_slice()),
+        Statement::ExportDeclaration(export) => match &export.declaration {
+            Declaration::TSNamespaceDeclaration(namespace) => namespace,
+            Declaration::TSExternalModuleDeclaration(module) => {
+                return module.body.as_ref().map(|body| body.body.as_slice());
+            }
+            _ => return None,
+        },
+        _ => return None,
+    };
+    loop {
+        match &namespace.body {
+            TSNamespaceDeclarationBody::TSNamespaceDeclaration(inner) => namespace = inner,
+            TSNamespaceDeclarationBody::TSModuleBlock(block) => return Some(block.body.as_slice()),
+        }
+    }
+}
+
 /// The class a statement declares, directly or through `export` or `export default`.
 fn statement_class<'a, 'b>(statement: &'b Statement<'a>) -> Option<&'b Class<'a>> {
     match statement {
@@ -525,7 +613,7 @@ mod tests {
 
     #[test]
     fn a_parenthesized_default_export_has_no_function_block() {
-        let extraction = extract(Utf8Path::new("a.ts"), "export default (function g() {});\n");
+        let extraction = extract(Utf8Path::new("a.ts"), "export default (function g() {});\n", false);
         assert!(!extraction.had_parse_errors);
         let blocks: Vec<_> = extraction.blocks.iter().map(|b| (b.line_start, b.line_end, b.node_kind)).collect();
         assert_eq!(blocks, [(1, 1, SymbolKind::Other)]);

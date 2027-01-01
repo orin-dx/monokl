@@ -236,6 +236,17 @@ fn registry() -> AnalyzerRegistry {
     AnalyzerRegistry::new(analyzers)
 }
 
+/// The analyzers `symbols` lists with: they extract every named declaration, not only the blocks a search returns.
+fn symbols_registry() -> AnalyzerRegistry {
+    let analyzers: Vec<Arc<dyn crate::analysis::LanguageAnalyzer>> = vec![
+        #[cfg(feature = "lang-ts")]
+        Arc::new(crate::analysis::ts::TsAnalyzer::every_declaration()),
+        #[cfg(feature = "lang-rust")]
+        Arc::new(crate::analysis::rust::RustAnalyzer::every_declaration()),
+    ];
+    AnalyzerRegistry::new(analyzers)
+}
+
 fn run_search(args: &SearchArgs) -> Result<String, String> {
     let request = SearchRequest {
         root: &args.path,
@@ -269,7 +280,7 @@ fn run_search(args: &SearchArgs) -> Result<String, String> {
 
 fn run_symbols(args: &SymbolsArgs) -> Result<String, String> {
     let request = SymbolsRequest { files: &args.files, allow_tests: args.tests };
-    let result = symbols(&registry(), &request).map_err(|e| error_text(&e))?;
+    let result = symbols(&symbols_registry(), &request).map_err(|e| error_text(&e))?;
     let mut blocks = result.symbols;
     let mut diagnostics = result.diagnostics;
     relativize_all(blocks.iter_mut(), &mut diagnostics);

@@ -14,7 +14,8 @@ use crate::analysis::parse_stack::on_parse_stack;
 use crate::analysis::{Degradation, block_head_len};
 use crate::types::{BlockCode, CodeBlock, ParentContext, SymbolKind};
 
-/// The fewest lines an `impl` or trait method needs to get a block of its own. A shorter one is a stub or accessor
+/// The fewest lines an `impl` or trait method needs to get a block of its own, unless it is test code or every
+/// declaration is extracted. A shorter one is a stub or accessor
 /// that the block holding it already shows whole.
 const MIN_MEMBER_LINES: usize = 3;
 
@@ -50,39 +51,47 @@ impl Extraction {
     }
 }
 
-/// Extracts the blocks of `source`.
+/// Extracts the blocks of `source`: the blocks a search returns, or with `every_declaration` also a block for each
+/// named `impl` or trait member those leave inside the block that holds it (see
+/// [`RustAnalyzer::every_declaration`](super::RustAnalyzer)).
 ///
 /// A file too long or nested too
 /// deeply for the parse stack and the tree drop is [`Extraction::degraded`] without being parsed, and so is one whose
 /// parse or extraction panics.
-pub(super) fn extract(path: &Utf8Path, source: &str) -> Extraction {
+pub(super) fn extract(path: &Utf8Path, source: &str, every_declaration: bool) -> Extraction {
     if source.len() > MAX_PARSED_SOURCE_LEN {
         return Extraction::degraded(Degradation::TooLarge { bytes: source.len(), cap: MAX_PARSED_SOURCE_LEN });
     }
     if let Err(degradation) = nesting::check(source, Syntax::Rust, MAX_NESTING_LEVELS) {
         return Extraction::degraded(degradation);
     }
-    on_parse_stack(|| parse_and_extract(path, source)).unwrap_or_else(Extraction::degraded)
+    on_parse_stack(|| parse_and_extract(path, source, every_declaration)).unwrap_or_else(Extraction::degraded)
 }
 
-fn parse_and_extract(path: &Utf8Path, source: &str) -> Extraction {
+fn parse_and_extract(path: &Utf8Path, source: &str, every_declaration: bool) -> Extraction {
     let parse = SourceFile::parse(source, Edition::CURRENT);
     let had_parse_errors = !parse.errors().is_empty();
     // The root of a parse is always a source file, so the cast cannot fail; the let-else keeps that out of a panic.
     let Some(file) = SourceFile::cast(parse.syntax_node()) else {
         return Extraction::degraded(Degradation::Panicked);
     };
-    let mut walker =
-        Walker { path, source, shared: Arc::from(source), lines: LineIndex::new(source), recorded: Vec::new() };
+    let mut walker = Walker {
+        path,
+        source,
+        shared: Arc::from(source),
+        lines: LineIndex::new(source),
+        every_declaration,
+        recorded: Vec::new(),
+    };
     let file_is_test = file.attrs().any(|attr| attr.excl_token().is_some() && is_test_attr(&attr));
     walker.items(file.items(), None, file_is_test);
     walker.finish(had_parse_errors)
 }
 
-/// Parses and extracts on the calling thread, for a test that supplies its own stack.
+/// Parses and extracts every declaration on the calling thread, for a test that supplies its own stack.
 #[cfg(all(test, feature = "lang-ts"))]
 pub(super) fn parse_here(source: &str) {
-    drop(parse_and_extract(Utf8Path::new("a.rs"), source));
+    drop(parse_and_extract(Utf8Path::new("a.rs"), source, true));
 }
 
 /// Maps byte offsets to 1-based line numbers.
@@ -119,6 +128,8 @@ struct Walker<'s> {
     /// The source again, which every block's code is a range of.
     shared: Arc<str>,
     lines: LineIndex,
+    /// Record a block for every named `impl` or trait member, not only the ones a search returns.
+    every_declaration: bool,
     /// Every block in the order it was found, with whether it is test code. A block's `parent_index` is its parent's
     /// position here until [`Walker::finish`] splits the list.
     recorded: Vec<(CodeBlock, bool)>,
@@ -174,7 +185,8 @@ impl Walker<'_> {
 
     /// A block for each method with a body in an `impl` or trait, at least [`MIN_MEMBER_LINES`] long unless it is test
     /// code. Any other member (a bodiless method, a constant, a type, a macro call) gets one only when it is itself
-    /// marked as test code, so its matches do not go to the holder.
+    /// marked as test code, so its matches do not go to the holder. With every declaration, every member with a name
+    /// gets one.
     fn methods(&mut self, list: Option<ast::AssocItemList>, holder: &Holder, in_test: bool) {
         let Some(list) = list else { return };
         for member in list.assoc_items() {
@@ -187,7 +199,8 @@ impl Walker<'_> {
                     let in_test = in_test || marked;
                     let range = function.syntax().text_range();
                     // A short test method still gets a block, so a search can tell its matches from the holder's.
-                    if !in_test && self.line_of(range.end()) - self.line_of(range.start()) + 1 < MIN_MEMBER_LINES {
+                    let short = self.line_of(range.end()) - self.line_of(range.start()) + 1 < MIN_MEMBER_LINES;
+                    if short && !in_test && !self.every_declaration {
                         continue;
                     }
                     self.record(
@@ -204,8 +217,8 @@ impl Walker<'_> {
                 ast::AssocItem::TypeAlias(item) => (SymbolKind::TypeAlias, declared(item.name()), item.syntax()),
                 ast::AssocItem::MacroCall(call) => (SymbolKind::Macro, None, call.syntax()),
             };
-            if marked {
-                self.record(node, kind, name, Some(holder), true);
+            if marked || (self.every_declaration && name.is_some()) {
+                self.record(node, kind, name, Some(holder), in_test || marked);
             }
         }
     }

@@ -83,16 +83,16 @@ fn assert_linear(generate: fn(usize) -> String, held: impl Fn(&str) -> usize) {
 
 #[test]
 fn nested_rust_modules_share_their_text() {
-    assert_linear(nested_mods, |source| analyzed_bytes(&RustAnalyzer, "a.rs", source));
+    assert_linear(nested_mods, |source| analyzed_bytes(&RustAnalyzer::new(), "a.rs", source));
 }
 
 #[test]
 fn nested_typescript_classes_share_their_text() {
-    assert_linear(nested_classes, |source| analyzed_bytes(&TsAnalyzer, "a.ts", source));
+    assert_linear(nested_classes, |source| analyzed_bytes(&TsAnalyzer::new(), "a.ts", source));
 }
 
 fn registry() -> AnalyzerRegistry {
-    AnalyzerRegistry::new(vec![Arc::new(RustAnalyzer), Arc::new(TsAnalyzer)])
+    AnalyzerRegistry::new(vec![Arc::new(RustAnalyzer::new()), Arc::new(TsAnalyzer::new())])
 }
 
 /// Writes `source` to `a.rs` in a new directory and returns the directory with the file's path.
