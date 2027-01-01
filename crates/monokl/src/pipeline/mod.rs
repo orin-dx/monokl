@@ -30,8 +30,10 @@ use crate::text_search::{
 use crate::tokens::tokenize;
 use crate::types::{CodeBlock, Diagnostic, DiagnosticKind, LineHit, RankedBlock};
 
+mod extract;
 mod symbols;
 
+pub use extract::{ExtractTarget, extract};
 pub use symbols::{SymbolsRequest, symbols};
 
 /// The longest query a search accepts, in bytes. A term's compiled form costs hundreds of bytes of memory per byte of

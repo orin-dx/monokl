@@ -1,4 +1,5 @@
 //! Monokl's core data types: code blocks, ranked results and diagnostics.
+use std::num::NonZeroUsize;
 use std::ops::Range;
 
 use camino::Utf8PathBuf;
@@ -173,6 +174,34 @@ pub struct SymbolsResult {
     /// Every block that declares a name, ordered by file path and then by where the block starts, a block before the
     /// blocks inside it.
     pub symbols: Vec<CodeBlock>,
+    /// What was skipped or only partly understood, in file path order.
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// Which blocks of a file an extract target names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlockTarget {
+    /// Every block that declares this name, as [`CodeBlock::name`] holds it.
+    Name(String),
+    /// The innermost blocks holding this line, counted from 1: those with no other holder of the line inside them.
+    Line(NonZeroUsize),
+}
+
+impl std::fmt::Display for BlockTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Name(name) => write!(f, "named `{name}`"),
+            Self::Line(line) => write!(f, "at line {line}"),
+        }
+    }
+}
+
+/// The extract command's result: the blocks the targets name, whole and uncapped.
+#[derive(Debug, Clone)]
+pub struct ExtractResult {
+    /// Each block a target names, once however many name it, ordered by file path and then by where the block starts,
+    /// a block before the blocks inside it.
+    pub blocks: Vec<CodeBlock>,
     /// What was skipped or only partly understood, in file path order.
     pub diagnostics: Vec<Diagnostic>,
 }

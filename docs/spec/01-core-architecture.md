@@ -693,6 +693,7 @@ impl WorkspaceOptions {
     }
 }
 
+// Not built: `extract` takes `ExtractTarget`s instead (Section 20).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtractRequest {
@@ -2434,7 +2435,7 @@ The full `pipeline.rs` is reproduced in the reading transcript above. Headline f
 #[allow(clippy::too_many_lines, clippy::items_after_statements)]
 pub fn search(opts: &SearchOptions) -> Result<SearchResponse> { ... }
 
-pub fn extract(req: &ExtractRequest) -> Result<Vec<CodeBlock>> { ... }
+pub fn extract(registry: &AnalyzerRegistry, targets: &[ExtractTarget]) -> Result<ExtractResult> { ... }
 
 pub fn symbols(registry: &AnalyzerRegistry, request: &SymbolsRequest<'_>) -> Result<SymbolsResult> { ... }
 
@@ -2454,7 +2455,7 @@ pub fn dependents(file: &Utf8Path, root: &Utf8Path) -> Result<DependentsResult> 
 9. Stage 7: `dedup::dedup_blocks(ranked)`.
 10. Stage 8: `budget::apply_budget(deduped, &opts.limits, diagnostics)`.
 
-**`extract`:** derive root from `req.file.parent()` or `"."`; create `TsAnalyzer::from_workspace_opts`; if not supported return `Ok(Vec::new())`; call `analyzer.analyze` with read closure; filter blocks by overlap: `(None,None)` → all; `(Some(s),None)` → `block.line_start <= s && block.line_end >= s`; `(None,Some(e))` → `block.line_start <= e`; `(Some(s),Some(e))` → `block.line_start <= e && block.line_end >= s`. Return cloned `Vec<CodeBlock>`.
+**`extract`:** built as `extract(registry, targets: &[ExtractTarget]) -> Result<ExtractResult>`, where a target is a file and a `BlockTarget`: `Name(String)` for every block, test blocks included, whose `name` is that string, or `Line(NonZeroUsize)` for the innermost blocks holding that line (those with no other holder of the line inside them). The `--line-start`/`--line-end` range below is dropped: it returned every block overlapping a range, so with neither bound it returned the whole file as blocks, which is what the command exists to avoid, and it never rejected line 0 or a swapped range (Part 7 #15, #23). Files are canonicalized first (a missing one is `MonoklError::Io` before any file is read), grouped so each is analyzed once, and skipped with the same `Skipped`, `LossyRead` and `Degraded` diagnostics `symbols` pushes; the earlier "not supported returns `Ok(Vec::new())`" gave an agent no reason. A target that matches nothing in a cleanly parsed file fails with `MonoklError::BlockNotFound`, since an empty result for a typo reads as "nothing there"; in a file with parse errors it returns nothing, and the `Degraded` diagnostic says why. A block named twice is returned once, ordered like `symbols`, each with `code = source[span]`. Core caps nothing; the CLI prints `file,lineStart,lineEnd,nodeKind,parent,name,code` rows through michi with no cell cut and pages whole blocks with `--max-tokens` and `--offset`. This does not reopen the Part 5 decision against printing block code in search rows: search still prints matching lines, and `extract` is the one call that reads a block an agent already chose. The `ExtractRequest` type, `Subcmd::Extract` and the extract tests listed below describe the earlier design.
 
 **`symbols`:** canonicalize every file first (a missing one fails the call with `MonoklError::Io` before any file is read) and deduplicate the canonical paths in a `BTreeSet`, so a file named twice is analyzed and counted once and the order is path order. For each file: a file no analyzer owns, a directory, a file over `MAX_FILE_BYTES` and an unreadable file push a `Skipped` diagnostic naming it and are not read; a lossy read pushes `LossyRead`; parse errors push the same `Degraded` diagnostic search does. The symbols are the file's `blocks` (plus `test_blocks` when asked) whose `name` is `Some`, sorted by `(span.start, Reverse(span.end))`, so they come from the one parse search uses and no separate `SymbolEntry` extraction exists. Core caps nothing: the earlier `per_file_cap = 50` / `total_cap = 500` and their `truncation_marker` truncated an unordered set, which Part 8 §1 rejects; the CLI pages the rows with `--max-tokens` and `--offset` instead. `lite` is not built: this function ignored it (`_lite`), and the `symbols_lite_mode_returns_same_names` test listed below only asserted that it changed nothing. The JSON shape, `Subcmd::Symbols` and the symbols tests and snapshots listed below describe that earlier design; the built command prints the TOON table the README shows.
 

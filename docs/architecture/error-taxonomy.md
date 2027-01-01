@@ -18,6 +18,7 @@ pub enum MonoklError {
     NonUtf8Path { path: std::path::PathBuf },
     TooManyTerms { count: usize, limit: usize },
     QueryTooLong { bytes: usize, limit: usize },
+    BlockNotFound { path: Utf8PathBuf, target: BlockTarget },
 }
 
 pub type Result<T> = std::result::Result<T, MonoklError>;
@@ -39,6 +40,7 @@ non-breaking. The CLI prints a failed search as a structured error on stderr thr
 | `NonUtf8Path` | `Utf8PathBuf::from_path_buf` fails at a canonicalization boundary | The search root's canonicalization in `pipeline`. NOT raised mid-walk — see gap 4 |
 | `TooManyTerms` | Query term count exceeds `LIMIT: usize = 64` | Query parse, `parse(&opts.query)` (01-core:831) |
 | `QueryTooLong` | Query text exceeds `MAX_QUERY_BYTES = 4096` | `pipeline::search_reading`, before the query is parsed or taken as an `--exact` literal |
+| `BlockNotFound` | An extract target's name or line matches no block of a file that was read and parsed cleanly. `path` is the file as the target spelled it. The CLI prints `not_found` and a hint naming `monokl symbols FILE --tests` | `pipeline::extract`, after the file is analyzed; a file that was skipped or did not parse cleanly gets a diagnostic instead |
 
 ## Known contract gaps — must be resolved, not ported as-is
 

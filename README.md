@@ -10,7 +10,7 @@
   <i>Built for AI coding agents, not humans reading a terminal.</i>
 </p>
 
-> **Status: early.** `monokl search` and `monokl symbols` work today for TypeScript, JavaScript and Rust. References, definitions and dependents are designed (see [`docs/spec/`](docs/spec/README.md)) but not built yet.
+> **Status: early.** `monokl search`, `monokl symbols` and `monokl extract` work today for TypeScript, JavaScript and Rust. References, definitions and dependents are designed (see [`docs/spec/`](docs/spec/README.md)) but not built yet.
 
 ---
 
@@ -91,7 +91,7 @@ truncated[1]{row,field,removed}:
 3. When `help` says `next: --offset N`, run the same query with `--offset N` for the next page. Pages of one query do not overlap.
 4. When `help` says `--min-score 0 for the N rows below relevance P`, add `--min-score 0` to see those rows too. The order and the offsets stay the same.
 5. Narrow with `+term`, `-term` or `--language`. Add `--tests` to search test files.
-6. Open the file at `lineStart`-`lineEnd` only for the row you need. `search: []` followed by `totalCount: 0` with exit 0 means nothing matched.
+6. Read only the row you need: `monokl extract FILE:LINE` with the row's `file` and `lineStart` prints that whole block (see [Reading one block](#reading-one-block)). `search: []` followed by `totalCount: 0` with exit 0 means nothing matched.
 
 ## Listing a file's symbols
 
@@ -113,6 +113,24 @@ symbols[5]{file,lineStart,lineEnd,nodeKind,parent,name,symbolSignature}:
 - **Size.** `--max-tokens N` (default 20,000) caps the printed rows. When rows are left out, `totalCount` says how many there are and a `help` line names the next `--offset N`; the last page says `last page`.
 - **Skipped files.** A directory, a file of another language and a file over 4 MiB are not read, and a `help` line names each one. A file with syntax errors is listed with what parsed and reported as degraded.
 - **Errors.** A file that does not exist fails the whole command with `error: not_found` and exit 1, before any file is read. No file at all is a usage error (exit 2).
+
+## Reading one block
+
+`monokl extract <FILE:NAME|FILE:LINE>...` prints the whole source of the blocks you name, so an agent can read one function without the rest of its file:
+
+```
+$ monokl extract src/utils/format.ts:truncateString src/utils/validation.ts:9
+extract[2]{file,lineStart,lineEnd,nodeKind,parent,name,code}:
+  src/utils/format.ts,5,8,function,null,truncateString,"export function truncateString(str: string, maxLength: number): string {\n  if (str.length <= maxLength) return str;\n  return str.slice(0, maxLength - 3) + '...';\n}"
+  src/utils/validation.ts,8,12,function,null,validatePrice,"export function validatePrice(price: number): ValidationResult {\n  if (price < 0) return { valid: false, message: 'Price cannot be negative' };\n  if (price > 1_000_000) return { valid: false, message: formatCurrency(1_000_000) + ' is the maximum' };\n  return { valid: true };\n}"
+```
+
+- **By name.** `FILE:NAME` prints every block in the file that declares `NAME`, as `monokl symbols` lists it: a Rust struct and its `impl`, or `new` in two impls, are both printed, and `parent` tells them apart.
+- **By line.** `FILE:LINE` prints the innermost block that holds the line, counted from 1: a line inside a method prints the method, not its class. Take the line from a `monokl search` row.
+- **What prints.** `code` is the block's exact text from the file, with line breaks shown as `\n`. A block named by two targets prints once. Rows are in file path order, then by the line a block starts on. Test code is included.
+- **Size.** `--max-tokens N` (default 20,000) caps the printed rows. A block is never cut: when the next one does not fit, a `help` line names the next `--offset N`, or `--max-tokens N` when a single block is larger than the budget.
+- **Skipped files.** A directory, a file of another language, a file over 4 MiB and a file with syntax errors are reported in a `help` line, as for `monokl symbols`.
+- **Errors.** A name or line that matches no block fails the command with `error: not_found` and exit 1, and a `help` line suggests `monokl symbols FILE --tests` to see what the file declares. A file that does not exist fails the same way. A target with no `:NAME` or `:LINE`, or line 0, is a usage error (exit 2). The target splits at its first `:`.
 
 ## Writing a query
 
@@ -160,8 +178,8 @@ search[2]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevan
 
 ## Errors and exit codes
 
-- **0:** the command ran, even if nothing matched (you get `search: []` and `totalCount: 0`).
-- **1:** the command failed, for example an invalid regular expression, or a directory or file that doesn't exist. The error is printed on stderr in the same compact format, with the cause.
+- **0:** the command ran, even if nothing matched (you get `search: []` and `totalCount: 0`). The exception is `monokl extract`: a name or line that matches no block exits 1.
+- **1:** the command failed, for example an invalid regular expression, a directory or file that doesn't exist, or an `extract` target that names no block. The error is printed on stderr in the same compact format, with the cause.
 - **2:** the command line itself was wrong.
 
 ## Language support
