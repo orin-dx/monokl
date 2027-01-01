@@ -119,7 +119,7 @@ search[2]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevan
 | Flag | Default | What it does |
 | --- | --- | --- |
 | `--min-score FRACTION` | 0.3 | Drop the rows scoring below this fraction of the top row's score, which are the rows whose `relevance` is below 100 times it (a row within half a point of the line rounds up onto it), but never one of the first eight. `0` turns the cut off; `1` keeps only the rows that tie with the top. Outside 0 to 1 is a usage error (exit 2) |
-| `--max-results N` | 20 | Most results to print. It applies after `--min-score` and wins over its floor of eight rows |
+| `--max-results N` | 20 | Most results to print. It applies after `--min-score` and wins over its floor of eight rows. A page holds at most 125000 rows; past that the help line names the `--offset` of the next page |
 | `--offset N` | 0 | Skip the first N rows that pass the cut and print the next page, still bounded by `--max-results` and `--max-tokens`. The cut is measured against the top row of the whole result, so pages of one query do not overlap or skip rows. An offset past the last row prints no rows and a `totalCount`, and exits 0; a non-number is a usage error (exit 2) |
 | `--max-tokens N` | 20,000 | Most estimated tokens (one per three bytes) across the printed rows. The cut is a prefix in rank order and the output says how many rows were cut |
 | `--snippet-lines N` | 1 | Most matching lines each row's `snippet` shows, 0 to 3; the rest are counted. `0` prints no snippet, so a variable or type row, which has no signature, shows no declaration text. Above 3 is a usage error (exit 2) |
