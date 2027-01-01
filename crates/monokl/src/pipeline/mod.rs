@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use camino::{Utf8Path, Utf8PathBuf};
 use grep_matcher::Matcher;
-use grep_regex::{RegexMatcher, RegexMatcherBuilder};
+use grep_regex::RegexMatcher;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -23,7 +23,7 @@ use crate::query::{Modifier, ParsedTerm, QueryPlan, parse};
 use crate::rank::{DocStats, block_stats, rank_blocks};
 use crate::text_search::{
     BATCH_FILES_PER_THREAD, DEFAULT_MAX_FILES, FileAccess, Incomplete, KeptText, MAX_FILE_BYTES, MAX_LINE_BYTES,
-    RETAINED_SOURCE_BYTES, Retention, TextSearchOptions, TextSearchResult, files_matching, open_file,
+    RETAINED_SOURCE_BYTES, Retention, TextSearchOptions, TextSearchResult, files_matching, matcher_builder, open_file,
     search_in_batches_with,
 };
 use crate::tokens::tokenize;
@@ -315,9 +315,9 @@ fn search_reading(
     Ok(SearchResult { ranked, files_total: found.files_total, ceiling_hit: found.ceiling_hit, diagnostics })
 }
 
-/// Compiles one term the way text search does, case-insensitively, so a term can never match differently here.
+/// Compiles one term with the builder text search uses, so a term can never match or fail differently here.
 fn compile(pattern: &str) -> Result<RegexMatcher> {
-    Ok(RegexMatcherBuilder::new().case_insensitive(true).build(pattern)?)
+    Ok(matcher_builder().build(pattern)?)
 }
 
 fn canonicalize(root: &Utf8Path) -> Result<Utf8PathBuf> {
@@ -402,6 +402,11 @@ fn text_search_diagnostics(found: &TextSearchResult) -> Vec<Diagnostic> {
     }
     if found.non_utf8_paths > 0 {
         diagnostics.push(skipped(None, format!("{} files skipped: path is not valid UTF-8", found.non_utf8_paths)));
+    }
+    if found.binary_sources > 0 {
+        let n = found.binary_sources;
+        let files = if n == 1 { "file" } else { "files" };
+        diagnostics.push(skipped(None, format!("{n} source {files} skipped: binary (holds a NUL byte)")));
     }
     if found.walk_errors_without_path > 0 {
         diagnostics.push(skipped(
@@ -1823,6 +1828,7 @@ class Foo {
             unreadable: vec![Utf8PathBuf::from("/r/a.ts"), Utf8PathBuf::from("/r/b.ts")],
             non_utf8_paths: 2,
             walk_errors_without_path: 3,
+            binary_sources: 4,
             ..TextSearchResult::default()
         };
         let unreadable = "file could not be read";
@@ -1832,8 +1838,14 @@ class Foo {
                 (DiagnosticKind::Skipped, Some("/r/a.ts"), unreadable),
                 (DiagnosticKind::Skipped, Some("/r/b.ts"), unreadable),
                 (DiagnosticKind::Skipped, None, "2 files skipped: path is not valid UTF-8"),
+                (DiagnosticKind::Skipped, None, "4 source files skipped: binary (holds a NUL byte)"),
                 (DiagnosticKind::Skipped, None, "3 directory walk errors did not name a UTF-8 path"),
             ]
+        );
+        let one_binary = TextSearchResult { binary_sources: 1, ..TextSearchResult::default() };
+        assert_eq!(
+            summary(&text_search_diagnostics(&one_binary)),
+            [(DiagnosticKind::Skipped, None, "1 source file skipped: binary (holds a NUL byte)")]
         );
         assert!(text_search_diagnostics(&TextSearchResult::default()).is_empty());
     }

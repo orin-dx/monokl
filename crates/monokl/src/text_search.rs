@@ -4,7 +4,8 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read};
-use std::ops::Range;
+use std::ops::{ControlFlow, Range};
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -18,7 +19,7 @@ use ignore::gitignore::Gitignore;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
-use crate::analysis::lang::{is_test_dir, is_test_path};
+use crate::analysis::lang::{Language, is_test_dir, is_test_path};
 use crate::error::{MonoklError, Result};
 use crate::file_io::open_regular;
 use crate::types::LineHit;
@@ -73,7 +74,9 @@ pub struct TextSearchOptions {
     /// `.gitignore` and `.ignore` files of the directories from the repository root down to the root's parent apply
     /// too, as they do for ripgrep, and rules inside the root take precedence over them. Nothing above the repository
     /// root is read, and without a `.git` ancestor no parent is read. `.git/info/exclude` and the user's global
-    /// excludes are never read, so the same checkout gives the same result on every machine.
+    /// excludes are never read, so the same checkout gives the same result on every machine. A directory whose
+    /// `.gitignore` or `.ignore` is not a regular file or is larger than 64 KiB is not searched, and that file is
+    /// listed in [`unreadable`](TextSearchResult::unreadable); for the root or a parent directory that means nothing is.
     pub respect_ignore_files: bool,
     /// The most files whose hits are kept. Matching files past it are still searched and counted.
     pub max_files: usize,
@@ -115,8 +118,8 @@ pub struct TextSearchResult {
     /// Whether `files_total` exceeded [`TextSearchOptions::max_files`], so some matching files have no hits stored.
     pub ceiling_hit: bool,
     /// In walk order and each listed once, keyed like `hits`: files that could not be read, directories that could not
-    /// be listed, and ignore files that could not be read or parsed. A parent ignore file above the root is named by its
-    /// canonical path.
+    /// be listed, and ignore files that could not be read or parsed or were refused (see
+    /// [`TextSearchOptions::respect_ignore_files`]). A parent ignore file above the root is named by its canonical path.
     pub unreadable: Vec<Utf8PathBuf>,
     /// How many regular files were skipped because their path is not UTF-8.
     pub non_utf8_paths: u64,
@@ -126,6 +129,9 @@ pub struct TextSearchResult {
     pub oversize: Vec<Utf8PathBuf>,
     /// How many matching lines were longer than [`TextSearchOptions::max_line_bytes`] and kept cut.
     pub truncated_lines: u64,
+    /// How many files of a language monokl analyzes ([`Language::of`]) were skipped as binary because they hold a NUL
+    /// byte. Other binary files, such as images, are skipped without a count.
+    pub binary_sources: u64,
     /// Set when [`TextSearchOptions::deadline`] passed before every file was searched.
     pub incomplete: Option<Incomplete>,
 }
@@ -146,9 +152,9 @@ pub struct Incomplete {
 /// anchor at the line's start and end in LF and CRLF files alike, and a pattern for `\n` matches no line.
 ///
 /// Each directory's entries are visited in byte order of their file names, so the result is the same on every run.
-/// Symbolic links are neither followed nor searched. Binary files (any NUL byte) are skipped silently, even when a
-/// matching line is also not UTF-8. A matching line that is not UTF-8 is a hit with each invalid byte sequence
-/// replaced by U+FFFD. A file that cannot be read, and any walk failure below `root`, go in
+/// Symbolic links are neither followed nor searched. Binary files (any NUL byte) are skipped, even when a matching line
+/// is also not UTF-8; those of an analyzed language are counted in [`binary_sources`](TextSearchResult::binary_sources).
+/// A matching line that is not UTF-8 is a hit with each invalid byte sequence replaced by U+FFFD. A file that cannot be read, and any walk failure below `root`, go in
 /// [`unreadable`](TextSearchResult::unreadable) and the search continues. No patterns
 /// means nothing to search: once `root` is checked, the result is empty and nothing is walked.
 ///
@@ -322,34 +328,23 @@ pub(crate) fn search_in_batches_with(
     // The `ignore` crate's own parent support reads every ancestor up to `/`, so the walk covers the root and the
     // repository's parent files are applied by `ParentIgnores`. Global and `.git/info/exclude` rules stay off so the
     // same checkout gives the same result on every machine.
-    let parents = if opts.respect_ignore_files { ParentIgnores::load(root, &mut result) } else { None };
-    let mut builder = WalkBuilder::new(root);
-    builder
-        .standard_filters(opts.respect_ignore_files)
-        .parents(false)
-        .git_global(false)
-        .git_exclude(false)
-        .require_git(false)
-        .sort_by_file_name(std::cmp::Ord::cmp);
-    // `filter_entry` keeps one filter, so the parent ignore rules and the test directories share it. A test directory
-    // is not entered when tests are skipped: every file under it is a test path, so listing it only costs the walk.
-    let skip_tests = !opts.allow_tests;
-    if parents.is_some() || skip_tests {
-        let root = root.to_owned();
-        builder.filter_entry(move |entry| {
-            let Some(path) = Utf8Path::from_path(entry.path()) else { return true };
-            let Ok(relative) = path.strip_prefix(&root) else { return true };
-            let is_dir = entry.file_type().is_some_and(|file_type| file_type.is_dir());
-            if skip_tests && is_dir && is_test_dir(relative) {
-                return false;
-            }
-            !parents.as_ref().is_some_and(|parents| parents.excludes(relative, is_dir))
-        });
-    }
-    let walk = builder.build();
+    let parents = if opts.respect_ignore_files {
+        let ControlFlow::Continue(parents) = ParentIgnores::load(root, &mut result) else {
+            return Ok((result, retained));
+        };
+        if refuse_ignore_files(root.as_std_path(), &mut result).is_break() {
+            return Ok((result, retained));
+        }
+        parents
+    } else {
+        None
+    };
+    let refused = Arc::new(Mutex::new(Vec::new()));
+    let walk = build_walk(root, opts, parents, &refused);
     // Walk errors and files keep the position they had in the walk, so `unreadable` lists them in walk order.
     let mut items = Vec::new();
     for entry in walk {
+        items.append(&mut lock(&refused));
         let entry = match entry {
             Ok(entry) => entry,
             Err(err) if err.depth() == Some(0) => return Err(root_error(err)),
@@ -379,6 +374,7 @@ pub(crate) fn search_in_batches_with(
         }
         items.push(WalkItem::File(path));
     }
+    items.append(&mut lock(&refused));
     // Files are searched on separate threads a batch at a time and folded in walk order, so the result and the ceiling
     // never depend on which thread finished first. A file's hits are dropped as soon as it is past the ceiling, so one
     // batch's hits are held beyond the kept files, however many files match.
@@ -417,7 +413,8 @@ pub(crate) fn search_in_batches_with(
                 Searched::File(path, outcome) => {
                     reached += 1;
                     match outcome {
-                        FileOutcome::Binary | FileOutcome::NotReached => {}
+                        FileOutcome::NotReached => {}
+                        FileOutcome::Binary => result.binary_sources += u64::from(Language::of(&path).is_some()),
                         FileOutcome::Unreadable => result.unreadable.push(path),
                         FileOutcome::Oversize => result.oversize.push(path),
                         FileOutcome::Lines(hits, truncated, text) => {
@@ -448,6 +445,98 @@ pub(crate) fn search_in_batches_with(
         }
     }
     Ok((result, retained))
+}
+
+/// The walk of `root`, which skips what `parents` excludes, test directories unless tests are searched, and directories
+/// with a refused ignore file, which it adds to `refused`.
+fn build_walk(
+    root: &Utf8Path,
+    opts: &TextSearchOptions,
+    parents: Option<ParentIgnores>,
+    refused: &Arc<Mutex<Vec<WalkItem>>>,
+) -> ignore::Walk {
+    let mut builder = WalkBuilder::new(root);
+    builder
+        .standard_filters(opts.respect_ignore_files)
+        .parents(false)
+        .git_global(false)
+        .git_exclude(false)
+        .require_git(false)
+        .sort_by_file_name(std::cmp::Ord::cmp);
+    // `filter_entry` keeps one filter, so the parent ignore rules, the test directories and the ignore file check share
+    // it. A test directory is not entered when tests are skipped: every file under it is a test path, so listing it only
+    // costs the walk. The filter runs before the walk reads a directory's ignore files, so a directory with a refused
+    // one is never entered and its files are never opened. The filter is called during `next`, so the caller can take
+    // what it refused before it handles the next entry, in walk order.
+    let skip_tests = !opts.allow_tests;
+    let check_ignore_files = opts.respect_ignore_files;
+    if parents.is_some() || skip_tests || check_ignore_files {
+        let root = root.to_owned();
+        let refused = Arc::clone(refused);
+        builder.filter_entry(move |entry| {
+            let is_dir = entry.file_type().is_some_and(|file_type| file_type.is_dir());
+            let relative = Utf8Path::from_path(entry.path()).and_then(|path| path.strip_prefix(&root).ok());
+            if let Some(relative) = relative {
+                if skip_tests && is_dir && is_test_dir(relative) {
+                    return false;
+                }
+                if parents.as_ref().is_some_and(|parents| parents.excludes(relative, is_dir)) {
+                    return false;
+                }
+            }
+            if !(check_ignore_files && is_dir) {
+                return true;
+            }
+            let found = refused_ignore_files(entry.path());
+            let enter = found.is_empty();
+            lock(&refused).extend(found.into_iter().map(WalkItem::WalkError));
+            enter
+        });
+    }
+    builder.build()
+}
+
+/// The largest ignore file a search applies: 64 KiB, 25 times the largest in the benchmark repositories. Compiling rules
+/// costs time and memory far beyond a file's size (a 2 MB `.gitignore` took 31 s and 1.6 GiB), and the `ignore` crate
+/// has no bound of its own.
+const MAX_IGNORE_FILE_BYTES: u64 = 64 * 1024;
+
+/// The ignore files that the walk and [`ParentIgnores`] read in each directory.
+const IGNORE_FILE_NAMES: [&str; 2] = [".gitignore", ".ignore"];
+
+/// The ignore files in `dir` that must not be read: one that is not a regular file, whose open can block (a FIFO) or
+/// lead anywhere (a symlink), or one larger than [`MAX_IGNORE_FILE_BYTES`]. The `ignore` crate cannot skip one file, so
+/// the directory holding it is not searched. A missing file, or one that cannot be looked up, is left to the reader,
+/// which reports it.
+fn refused_ignore_files(dir: &Path) -> Vec<WalkError> {
+    IGNORE_FILE_NAMES
+        .iter()
+        .map(|name| dir.join(name))
+        .filter(|path| {
+            path.symlink_metadata().is_ok_and(|metadata| !metadata.is_file() || metadata.len() > MAX_IGNORE_FILE_BYTES)
+        })
+        .map(|path| match Utf8PathBuf::from_path_buf(path) {
+            Ok(path) => WalkError::Path(path),
+            Err(_) => WalkError::WithoutPath,
+        })
+        .collect()
+}
+
+/// Records the refused ignore files of `dir` in `result`, and `Break` when there is one, so `dir` is not searched.
+fn refuse_ignore_files(dir: &Path, result: &mut TextSearchResult) -> ControlFlow<()> {
+    let refused = refused_ignore_files(dir);
+    if refused.is_empty() {
+        return ControlFlow::Continue(());
+    }
+    for error in refused {
+        error.record(result);
+    }
+    ControlFlow::Break(())
+}
+
+/// Locks `mutex`, taking over its value if a thread panicked while holding it.
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// The `.ignore` and `.gitignore` rules of the directories from a git repository's root down to the search root's
@@ -490,23 +579,25 @@ impl DirRules {
 
 impl ParentIgnores {
     /// Reads the parent rules for `root`, or `None` when `root` has no `.git` ancestor, is itself the repository
-    /// root, or no parent directory has a rule. Read errors go in `result` like walk errors do.
-    fn load(root: &Utf8Path, result: &mut TextSearchResult) -> Option<Self> {
-        let base = root.canonicalize_utf8().ok()?;
-        let repo_root = base.ancestors().find(|dir| dir.join(".git").symlink_metadata().is_ok())?;
+    /// root, or no parent directory has a rule. Read errors go in `result` like walk errors do. `Break` when a parent
+    /// directory has a refused ignore file (see [`refused_ignore_files`]), which is in `result`: the root lies inside
+    /// that directory, so nothing is searched.
+    fn load(root: &Utf8Path, result: &mut TextSearchResult) -> ControlFlow<(), Option<Self>> {
+        let Ok(base) = root.canonicalize_utf8() else { return ControlFlow::Continue(None) };
+        let Some(repo_root) = base.ancestors().find(|dir| dir.join(".git").symlink_metadata().is_ok()) else {
+            return ControlFlow::Continue(None);
+        };
         let mut parents = Vec::new();
         for dir in base.ancestors().skip(1).take_while(|dir| dir.starts_with(repo_root)) {
+            refuse_ignore_files(dir.as_std_path(), result)?;
             let (rules, errors) = DirRules::read(dir);
             for err in &errors {
                 record_walk_error(err, result);
             }
             parents.push(rules);
         }
-        parents.iter().any(|rules| !rules.ignore.is_empty() || !rules.gitignore.is_empty()).then(|| Self {
-            base,
-            parents,
-            inside: Mutex::new(FxHashMap::default()),
-        })
+        let has_rules = parents.iter().any(|rules| !rules.ignore.is_empty() || !rules.gitignore.is_empty());
+        ControlFlow::Continue(has_rules.then(|| Self { base, parents, inside: Mutex::new(FxHashMap::default()) }))
     }
 
     /// Whether a parent rule excludes the entry at `relative` below the root, and no rule inside the root matches it.
@@ -527,7 +618,7 @@ impl ParentIgnores {
     }
 
     fn inside_rules(&self, dir: &Utf8Path) -> Arc<DirRules> {
-        let mut cache = self.inside.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut cache = lock(&self.inside);
         // Read errors are dropped: the walk reads the same files and reports them.
         Arc::clone(cache.entry(dir.to_owned()).or_insert_with(|| Arc::new(DirRules::read(dir).0)))
     }
@@ -543,11 +634,24 @@ struct Matchers {
     each: Vec<RegexMatcher>,
 }
 
+/// The most memory one compiled pattern may use, for its NFA and, separately, for its lazy DFA cache.
+///
+/// The regex crate's defaults (100 MiB and 1000 MiB) let a 13-byte pattern such as `a{1000}{1000}` take about 680 MiB.
+/// 10 MiB is twice what `\w{1,100}` needs and 30 times a 4096-byte literal, the longest a query can be.
+pub(crate) const REGEX_SIZE_LIMIT: usize = 10 << 20;
+
+/// The builder every user pattern is compiled with: case-insensitive and held to [`REGEX_SIZE_LIMIT`], so a pattern
+/// over it fails with [`MonoklError::RegexBuild`] before any file is read.
+pub(crate) fn matcher_builder() -> RegexMatcherBuilder {
+    let mut builder = RegexMatcherBuilder::new();
+    builder.case_insensitive(true).size_limit(REGEX_SIZE_LIMIT).dfa_size_limit(REGEX_SIZE_LIMIT);
+    builder
+}
+
 /// Compiles each pattern alone, then all together, so an invalid one always fails the search. `None` when there are no
 /// patterns.
 fn compile(patterns: &[&str]) -> Result<Option<Matchers>> {
-    let mut builder = RegexMatcherBuilder::new();
-    builder.case_insensitive(true);
+    let builder = matcher_builder();
     // `build_many` joins the patterns with `|` before parsing, so halves such as `(a` and `b)` would compile together.
     let each = patterns.iter().map(|pattern| builder.build(pattern)).collect::<std::result::Result<Vec<_>, _>>()?;
     if patterns.is_empty() {
@@ -1541,12 +1645,19 @@ mod tests {
     #[case::alone(&["("])]
     #[case::beside_a_valid_pattern(&["alpha", "("])]
     #[case::halves_that_would_compile_once_joined(&["(alpha", "beta)"])]
+    #[case::over_the_size_limit(&["a{1000}{1000}"])]
     fn an_invalid_pattern_fails_the_whole_search_before_walking(#[case] patterns: &[&str]) {
         // The root does not exist, so a walk would fail with a different error.
         let (_dir, root) = tree(&[]);
         let missing = root.join("missing");
         let err = search_files(&missing, patterns, &TextSearchOptions::default()).unwrap_err();
         assert!(matches!(err, MonoklError::RegexBuild(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn a_broad_bounded_repetition_compiles_under_the_size_limit() {
+        // `\w` is Unicode-aware, so each repetition costs about 50 KB; 100 of them use half the limit.
+        assert_eq!(compile(&[r"\w{1,100}"]).unwrap().map(|matchers| matchers.each.len()), Some(1));
     }
 
     fn assert_walk_error_naming(root: &Utf8Path, err: MonoklError) {
@@ -1614,7 +1725,7 @@ mod tests {
     fn a_utf16_file_with_a_bom_is_binary_not_transcoded() {
         let (_dir, root) = tree(&[("a.ts", b"\xff\xfea\x00l\x00p\x00h\x00a\x00\n\x00")]);
         let result = search_files(&root, &["alpha"], &TextSearchOptions::default()).unwrap();
-        assert_eq!(result, TextSearchResult::default());
+        assert_eq!(result, TextSearchResult { binary_sources: 1, ..TextSearchResult::default() });
     }
 
     #[test]
@@ -1892,7 +2003,7 @@ mod tests {
         let (_dir, root) = tree(&[("a.ts", &contents)]);
         let opts = TextSearchOptions::default();
         let (result, retained, _) = search_retaining(&root, &opts, 1 << 20);
-        assert_eq!(result, TextSearchResult::default());
+        assert_eq!(result, TextSearchResult { binary_sources: 1, ..TextSearchResult::default() });
         assert!(retained.is_empty());
         assert_eq!(result, search_files(&root, &["alpha"], &opts).unwrap());
     }
@@ -2497,6 +2608,124 @@ mod tests {
         );
     }
 
+    fn mkfifo(path: &Utf8Path) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(path).status().unwrap().success());
+    }
+
+    /// Searches `root` for `alpha` on another thread, failing if the search does not finish in 5 seconds.
+    fn search_or_block(root: &Utf8Path) -> TextSearchResult {
+        let (sent, received) = std::sync::mpsc::channel();
+        let searched = root.to_owned();
+        std::thread::spawn(move || {
+            sent.send(search_files(&searched, &["alpha"], &TextSearchOptions::default()).unwrap()).unwrap();
+        });
+        received.recv_timeout(std::time::Duration::from_secs(5)).expect("the search blocked")
+    }
+
+    /// An ignore file of exactly `bytes` bytes of `b.ts` rules.
+    fn ignore_file_of(bytes: usize) -> Vec<u8> {
+        let mut contents = b"b.ts\n".repeat(bytes / 5);
+        contents.resize(bytes, b'\n');
+        contents
+    }
+
+    #[rstest]
+    #[case::gitignore(".gitignore")]
+    #[case::ignore(".ignore")]
+    fn a_directory_whose_ignore_file_is_a_fifo_is_not_entered_and_the_fifo_is_unreadable(#[case] name: &str) {
+        let (_dir, root) = tree(&[("a.ts", b"alpha\n"), ("sub/b.ts", b"alpha\n"), ("z/c.ts", b"alpha\n")]);
+        mkfifo(&root.join("sub").join(name));
+        let result = search_or_block(&root);
+        assert_eq!(
+            result,
+            TextSearchResult {
+                hits: hits(&root, &[("a.ts", vec![hit(1, "alpha")]), ("z/c.ts", vec![hit(1, "alpha")])]),
+                files_total: 2,
+                unreadable: vec![root.join("sub").join(name)],
+                ..TextSearchResult::default()
+            }
+        );
+    }
+
+    #[test]
+    fn a_root_whose_ignore_file_is_a_fifo_is_not_walked_and_the_fifo_is_unreadable() {
+        let (_dir, root) = tree(&[("a.ts", b"alpha\n")]);
+        mkfifo(&root.join(".gitignore"));
+        let result = search_or_block(&root);
+        assert_eq!(
+            result,
+            TextSearchResult { unreadable: vec![root.join(".gitignore")], ..TextSearchResult::default() }
+        );
+    }
+
+    #[test]
+    fn a_fifo_parent_ignore_file_is_unreadable_and_the_root_is_not_walked() {
+        let (_dir, _top, repo) = repo_tree(&[("sub/a.ts", b"alpha\n")]);
+        mkfifo(&repo.join(".ignore"));
+        let result = search_or_block(&repo.join("sub"));
+        assert_eq!(
+            result,
+            TextSearchResult {
+                unreadable: vec![repo.canonicalize_utf8().unwrap().join(".ignore")],
+                ..TextSearchResult::default()
+            }
+        );
+    }
+
+    #[rstest]
+    #[case::gitignore(".gitignore")]
+    #[case::ignore(".ignore")]
+    fn an_ignore_file_over_64_kib_keeps_its_directory_out_and_one_of_64_kib_applies(#[case] name: &str) {
+        let (_dir, root) = tree(&[("a.ts", b"alpha\n"), ("big/b.ts", b"alpha\n"), ("fits/b.ts", b"alpha\n")]);
+        let big = root.join("big").join(name);
+        fs::write(&big, ignore_file_of(64 * 1024 + 1)).unwrap();
+        fs::write(root.join("fits").join(name), ignore_file_of(64 * 1024)).unwrap();
+        let result = search_files(&root, &["alpha"], &TextSearchOptions::default()).unwrap();
+        assert_eq!(
+            result,
+            TextSearchResult {
+                hits: hits(&root, &[("a.ts", vec![hit(1, "alpha")])]),
+                files_total: 1,
+                unreadable: vec![big],
+                ..TextSearchResult::default()
+            }
+        );
+    }
+
+    #[test]
+    fn a_parent_ignore_file_over_64_kib_is_unreadable_and_the_root_is_not_walked() {
+        let (_dir, _top, repo) = repo_tree(&[("sub/a.ts", b"alpha\n")]);
+        fs::write(repo.join(".gitignore"), ignore_file_of(64 * 1024 + 1)).unwrap();
+        let result = search_files(&repo.join("sub"), &["alpha"], &TextSearchOptions::default()).unwrap();
+        assert_eq!(
+            result,
+            TextSearchResult {
+                unreadable: vec![repo.canonicalize_utf8().unwrap().join(".gitignore")],
+                ..TextSearchResult::default()
+            }
+        );
+    }
+
+    #[test]
+    fn a_symlinked_ignore_file_keeps_its_directory_out() {
+        let (_dir, root) = tree(&[("a.ts", b"alpha\n"), ("rules", b"x.ts\n"), ("sub/b.ts", b"alpha\n")]);
+        std::os::unix::fs::symlink(root.join("rules"), root.join("sub/.gitignore")).unwrap();
+        let result = search_files(&root, &["alpha"], &TextSearchOptions::default()).unwrap();
+        assert_eq!(
+            (hit_files(&root, &result), result.unreadable),
+            (vec!["a.ts".to_string()], vec![root.join("sub/.gitignore")])
+        );
+    }
+
+    #[test]
+    fn ignore_files_are_not_checked_when_they_are_not_respected() {
+        let (_dir, root) = tree(&[("a.ts", b"alpha\n")]);
+        mkfifo(&root.join(".gitignore"));
+        let result = search_files(&root, &["alpha"], &without_ignore_files()).unwrap();
+        assert_eq!((hit_files(&root, &result), result.unreadable), (vec!["a.ts".to_string()], vec![]));
+    }
+
     #[test]
     fn git_info_exclude_does_not_apply() {
         let (_dir, root) = tree(&[(".git/info/exclude", b"b.ts\n"), ("a.ts", b"alpha\n"), ("b.ts", b"alpha\n")]);
@@ -2533,18 +2762,25 @@ mod tests {
     }
 
     #[test]
-    fn binary_files_are_skipped_without_being_reported() {
+    fn binary_files_are_skipped_and_only_those_of_an_analyzed_language_are_counted() {
         // The second binary file's NUL lies well past the searcher's first buffer, after a match has been seen.
         let mut late_nul = b"alpha\n".to_vec();
         late_nul.extend(b"filler line\n".repeat(50_000));
         late_nul.extend(b"\0alpha\n");
-        let (_dir, root) = tree(&[("a.ts", b"alpha\n"), ("b.ts", b"alpha\n\0alpha\n"), ("c.ts", &late_nul)]);
+        let (_dir, root) = tree(&[
+            ("a.ts", b"alpha\n"),
+            ("b.ts", b"alpha\n\0alpha\n"),
+            ("c.rs", &late_nul),
+            ("d.d.ts", b"alpha\n\0"),
+            ("e.png", b"alpha\n\0"),
+        ]);
         let result = search_files(&root, &["alpha"], &TextSearchOptions::default()).unwrap();
         assert_eq!(
             result,
             TextSearchResult {
                 hits: hits(&root, &[("a.ts", vec![hit(1, "alpha")])]),
                 files_total: 1,
+                binary_sources: 2,
                 ..TextSearchResult::default()
             }
         );
@@ -2562,6 +2798,7 @@ mod tests {
             TextSearchResult {
                 hits: hits(&root, &[("b.ts", vec![hit(1, "alpha")])]),
                 files_total: 1,
+                binary_sources: 1,
                 ..TextSearchResult::default()
             }
         );

@@ -139,6 +139,18 @@ fn an_invalid_regex_fails_with_a_structured_error() {
 }
 
 #[test]
+fn a_short_regex_that_compiles_too_large_fails_with_a_structured_error() {
+    let output = monokl(&["search", "regex:a{1000}{1000}", "."]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(
+        stderr(&output),
+        "error: invalid_input\nmessage: \"regex_build: regex compilation failed\"\n\
+         causes[1]: compiled regex exceeds size limit of 10485760\nexit_code: 1\n"
+    );
+}
+
+#[test]
 fn a_deeply_nested_file_is_searched_like_any_other() {
     let dir = tempfile::tempdir().unwrap();
     let nested = format!("export const needle = /'/;\nexport const x = {}1{};\n", "(".repeat(1000), ")".repeat(1000));
@@ -180,7 +192,8 @@ fn a_file_nested_past_the_cap_is_skipped_and_reported_while_the_others_are_searc
 fn search_generated(name: &str, text: &str) -> String {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join(name), text).unwrap();
-    let output = monokl_in(dir.path(), &["search", "needle", "."]);
+    // These tests check what a large file yields, not timing, so they must not depend on runner speed.
+    let output = monokl_in(dir.path(), &["search", "needle", ".", "--timeout", "0"]);
     assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
     let text = stdout(&output);
     assert!(!text.contains("degraded"), "got: {text}");
@@ -1157,8 +1170,9 @@ fn a_ranking_longer_than_one_table_holds_still_prints_its_first_page() {
     }
     std::fs::write(dir.path().join("m.ts"), ts).unwrap();
     std::fs::write(dir.path().join("l.rs"), rs).unwrap();
+    // This test checks paging, not timing, so it must not depend on runner speed.
     let output = Command::new(env!("CARGO_BIN_EXE_monokl"))
-        .args(["search", "needle", "--snippet-lines", "0", "--max-results", "2"])
+        .args(["search", "needle", "--snippet-lines", "0", "--max-results", "2", "--timeout", "0"])
         .current_dir(dir.path())
         .output()
         .unwrap();
@@ -1175,7 +1189,7 @@ fn a_ranking_longer_than_one_table_holds_still_prints_its_first_page() {
     // A page larger than one table holds ends at 125,000 rows and names the offset of the next one.
     let output = Command::new(env!("CARGO_BIN_EXE_monokl"))
         .args(["search", "needle", "--snippet-lines", "0", "--min-score", "0", "--max-tokens", "1000000000"])
-        .args(["--max-results", "1000000"])
+        .args(["--max-results", "1000000", "--timeout", "0"])
         .current_dir(dir.path())
         .output()
         .unwrap();
