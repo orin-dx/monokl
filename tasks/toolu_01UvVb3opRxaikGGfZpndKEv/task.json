@@ -1,0 +1,19 @@
+{
+  "tool_use_id": "toolu_01UvVb3opRxaikGGfZpndKEv",
+  "agent_id": "aarch-eval-83416172c24986f6",
+  "subagent_type": "general-purpose",
+  "task_description": "Write monokl architecture evaluation",
+  "files": [
+    "crates/monokl/src/pipeline/mod.rs",
+    "crates/monokl/src/text_search.rs"
+  ],
+  "token_usage": {
+    "input_tokens": 63,
+    "cache_creation_tokens": 181581,
+    "cache_read_tokens": 4919654,
+    "output_tokens": 27751,
+    "api_call_count": 33
+  },
+  "started_at": "2026-12-31T16:54:15.075746-08:00",
+  "completed_at": "2026-12-31T16:54:15.07628-08:00"
+}

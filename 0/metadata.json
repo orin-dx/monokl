@@ -1,0 +1,120 @@
+{
+  "cli_version": "0.14.2-nightly.202612300615.dfdbf256a",
+  "checkpoint_id": "01MB7D1GM2MCRTPJGJCZ6WHAAP",
+  "session_id": "4d63c23c-6ff0-4d73-a10d-df32db6d5631",
+  "strategy": "manual-commit",
+  "created_at": "2027-01-01T01:15:47.096215Z",
+  "branch": "fix/big-ranking-test-timeout",
+  "checkpoints_count": 14,
+  "save_step_count": 10,
+  "files_touched": [],
+  "agent": "Claude Code",
+  "model": "claude-opus-5-5",
+  "turn_id": "658aa9ed0baf",
+  "previous_checkpoint_id": "01MB7AG4F6Y8XPN0N6M8V4HQRR",
+  "checkpoint_transcript_start": 2950,
+  "transcript_lines_at_start": 2950,
+  "compact_transcript_start": 215,
+  "token_usage": {
+    "input_tokens": 144,
+    "cache_creation_tokens": 261707,
+    "cache_read_tokens": 15750553,
+    "output_tokens": 52993,
+    "api_call_count": 67,
+    "subagent_tokens": {
+      "input_tokens": 399,
+      "cache_creation_tokens": 816852,
+      "cache_read_tokens": 23556400,
+      "output_tokens": 129578,
+      "api_call_count": 206
+    },
+    "subagent_tokens_complete": true
+  },
+  "session_token_usage": {
+    "input_tokens": 504,
+    "cache_creation_tokens": 709854,
+    "cache_read_tokens": 43937518,
+    "output_tokens": 132529,
+    "api_call_count": 228,
+    "subagent_tokens": {
+      "input_tokens": 1533,
+      "cache_creation_tokens": 5641345,
+      "cache_read_tokens": 127386744,
+      "output_tokens": 471034,
+      "api_call_count": 794
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 363,
+    "layers": {
+      "betterleaks": 2,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 361,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "session_metrics": {
+    "turn_count": 48
+  },
+  "summary": {
+    "intent": "Keep the monokl (Rust AST-aware code search CLI) project moving: resolve recurring PR conflicts, land the 0.9.1 hardening fixes, release 0.9.0, and turn the architecture evaluation into a small, non-over-engineered action list.",
+    "outcome": "Open PRs were made conflict-free, the decision log was frozen (#151), main CI went green, and the architecture evaluation was published as a shared doc with recommendations trimmed to five small items. Release 0.9.0 (#148) is not yet merged (macOS test timed out on a slow runner), and five agents are still working on the fixes.",
+    "learnings": {
+      "repo": [
+        "PRs are opened through Entire trails (`entire trail link`), never `gh pr create`; Entire findings must be resolved in Entire before pushing the fix.",
+        "Main ruleset uses a merge queue and dismisses approvals on every push, so merging main into non-conflicting branches wastes macOS CI runs and clears approvals; only update a branch when GitHub shows it CONFLICTING.",
+        "Never force-push, so rebasing is not an option; conflicts are resolved by merging main.",
+        "The decision log docs/spec/05-research-and-decisions.md caused recurring append-point conflicts; it is now closed. Spec fixes go in place, real decisions become ADRs, evidence goes in PR descriptions.",
+        "The 'Entire Gates' check fails while the owner's approval is pending; this is expected, not something to fix.",
+        "A test that renders 125,200 results exceeds the default 30 s `--timeout` on the macOS Intel runner, so the watchdog cuts off output; large-input tests should use `--timeout 0`.",
+        "ADR 0003 promises an architecture test that was never written; decision is to delete the promise rather than add the test.",
+        "All-zero BM25 scores (stop-word-only or regex-only queries) print relevance 100 in path order with no warning, which misleads agents."
+      ],
+      "code": [
+        {
+          "path": "crates/monokl/src/cli.rs",
+          "finding": "`budget_and_view` helper clamps max_results to MAX_ROWS so both normal output and the watchdog path respect michi's row limit (merge of #144 and #141)."
+        },
+        {
+          "path": "crates/monokl/src/output/agent.rs",
+          "finding": "`to_domain_error` escapes message and causes via sanitize::escape, then cuts long cause lines only for MonoklError::RegexBuild (per Entire finding on #147)."
+        }
+      ],
+      "workflow": [
+        "Subagents calling EnterWorktree flip the shared session worktree binding, blocking other agents' edits and Bash commands; workaround is absolute paths, confirming branch before commit, and using `gh --repo` plus the Read tool.",
+        "Sandbox limits: `.git/worktrees` is read-only (git commits in worktrees need sandbox disabled), `gh` fails certificate verification inside the sandbox, and TMPDIR differs between sandboxed and unsandboxed runs.",
+        "Scratch files in /tmp were wiped on interruption; reports were recoverable from subagent JSONL transcripts.",
+        "Delegating small fixes to agents in their own worktrees avoids the bound-worktree problem.",
+        "Rerunning only the failed job (`gh run rerun --failed`) and cancelling stale main runs saves macOS runner time.",
+        "A Stop hook requires a 'Not verified:' line in the final message when uncommitted changes exist."
+      ]
+    },
+    "friction": [
+      "Recurring merge conflicts at the end of the decision log frustrated the user and wasted tokens, time and CI runners.",
+      "I claimed conflicts were fixed without watching main; they returned after #136 merged.",
+      "Needlessly merging main into non-conflicting branches reran macOS CI and dismissed approvals.",
+      "Shared worktree binding flipping between the walk-skips and regex-size-limit agents blocked edits and slowed both.",
+      "`gh` certificate failures in the sandbox prevented checking #148 and the fix branches at times.",
+      "Release #148 failed on a timing-dependent macOS Intel test, and main's CI had a cancelled macOS job that needed stale runs cancelled and a rerun.",
+      "The rtk hook rewrites commands and sometimes triggers redundant classifier prompts.",
+      "Earlier, a flaky ZWJ property test, a Linux test failure from a file inside a `test/` dir, and Dependabot Audit failures from yanked crates each needed separate fixes."
+    ],
+    "open_items": [
+      "Merge release 0.9.0 (#148) once the macOS job passes, then run `just verify-release 0.9.0`.",
+      "Land `fix/walk-skips-counted` (ignore-file size/type cap and NUL-byte source skip count) and `fix/regex-size-limit` (explicit regex size limits); then stop adding bounds.",
+      "Land `-term` exclusion against survivors only and BM25 counts instead of token vectors (search-waste agent).",
+      "Add the 'unranked' hint, a SECURITY.md guarantees paragraph, and remove the ADR 0003 promise (agent-honesty agent).",
+      "Merge `fix/big-ranking-test-timeout` (use `--timeout 0` for large-input tests).",
+      "Deferred until a trigger: analyzer conformance suite and LanguageRules constants (third language), gold-set ranking evaluation, instruction-count benchmarks, outline view and follow-up hints.",
+      "Growing-file read in security finding 5 remains partly open.",
+      "Optionally remove worktrees of merged branches; none confirmed removed.",
+      "Exact merge status of #143-#146 was not confirmed by me."
+    ]
+  }
+}
