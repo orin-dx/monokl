@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01NX1kXkrND86oVYA1Yq8E2g",
+  "agent_id": "a948424dbe369b3e0",
+  "task_description": "-term survivors and BM25 counts",
+  "token_usage": {
+    "input_tokens": 246,
+    "cache_creation_tokens": 232224,
+    "cache_read_tokens": 21328781,
+    "output_tokens": 69275,
+    "api_call_count": 122
+  },
+  "started_at": "2026-12-31T17:06:18.47863-08:00",
+  "completed_at": "2026-12-31T17:53:54.270373-08:00"
+}
