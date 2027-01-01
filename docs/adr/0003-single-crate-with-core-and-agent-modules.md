@@ -2,7 +2,7 @@
 
 **Status:** Accepted **Date:** 2026-10-23
 
-**Note:** the `core` and `agent` modules are not in place yet. Today `budget.rs`, `cli.rs` and `output/` form the agent layer, behind the `cli` feature; everything else in `lib.rs` is core. The architecture test below is not written yet.
+**Note:** the `core` and `agent` modules are not in place yet. Today `budget.rs`, `cli.rs` and `output/` form the agent layer, behind the `cli` feature; everything else in `lib.rs` is core.
 
 ## Context
 
@@ -10,14 +10,14 @@
 
 ## Decision
 
-monokl stays one crate, `crates/monokl`, with the boundary as two top-level modules: `core` for what §9.1 puts in `monokl-core`, and `agent` for what it puts in `monokl-agent`. An architecture test enforces it: `core` never imports from `agent`, never derives `Serialize` on a result type, and never depends on tiktoken or michi. The `agent` module and its dependencies sit behind the `cli` feature, so a library consumer builds core alone.
+monokl stays one crate, `crates/monokl`, with the boundary as two top-level modules: `core` for what §9.1 puts in `monokl-core`, and `agent` for what it puts in `monokl-agent`. The rule: `core` never imports from `agent`, never derives `Serialize` on a result type, and never depends on tiktoken or michi. The `agent` module and its dependencies sit behind the `cli` feature, so a library consumer builds core alone.
 
 ## Consequences
 
 - One version, one changeset stream, one release; no inter-crate version pins.
-- The boundary is a test, not the compiler. A violation fails CI rather than failing to build.
+- The boundary is held by review, not the compiler.
 - Wisp depends on `monokl` with default features off, rather than on a separate `monokl-core` crate.
-- Existing modules move under `core` or `agent` when that layout lands; until then the architecture test names today's module paths.
+- Existing modules move under `core` or `agent` when that layout lands.
 - If a real reason appears (a different license, a separate publish, Wisp needing a smaller dependency graph than features allow), the modules become crates along the same line, and a new ADR records it.
 
 ## Alternatives considered
