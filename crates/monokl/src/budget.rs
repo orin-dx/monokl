@@ -3,19 +3,20 @@
 //! Core returns every ranked block and holds no caps; this module is the first thing a caller does with that result.
 //! Three rules cut it, in this order, and an offset picks the page they apply to:
 //!
-//! 1. The relevance cut drops the rows scoring below [`Budget::min_score`] times the top score, but never one of the
-//!    first [`MIN_ROWS`]. It is measured against the top row of the whole result, whatever the offset.
+//! 1. The relevance cut drops the rows scoring below [`Budget::min_score`] times the top score, but never the top row.
+//!    It is measured against the top row of the whole result, whatever the offset.
 //! 2. [`Budget::offset`] skips that many of the rows that are left, so a second call returns the next page of the same
 //!    ranking.
-//! 3. The row cap, [`Budget::max_results`], applies to the page and wins over the relevance cut's floor.
+//! 3. The row cap, [`Budget::max_results`], applies to the page and wins over the relevance cut.
 //! 4. The token cap counts the text the caller prints for each row, which the caller supplies, so a cap means what the
 //!    reader sees and not the size of the code blocks behind the rows.
 use michi::TruncationOutcome;
 
 use crate::types::{Diagnostic, DiagnosticKind, RankedBlock, SearchResponse};
 
-/// The rows the relevance cut always keeps, when that many exist.
-pub const MIN_ROWS: usize = 8;
+/// The rows the relevance cut always keeps, when that many exist: the top row, so a result that has rows prints one.
+/// No row below the cut is kept to fill a page; a reader who wants them asks with `--min-score 0`.
+pub const MIN_ROWS: usize = 1;
 
 /// What one search response must stay within: a relevance cut, a page offset and two caps.
 ///
@@ -31,12 +32,12 @@ pub const MIN_ROWS: usize = 8;
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Budget {
-    /// The most rows a response may carry. It wins over the floor of [`MIN_ROWS`].
+    /// The most rows a response may carry. It wins over the relevance cut.
     pub max_results: usize,
     /// The most estimated tokens (see [`count_tokens`]) the kept rows' printed text may total.
     pub max_tokens: usize,
     /// The share of the top score a row needs to be kept, from `0.0` (no relevance cut) to `1.0` (only rows that tie
-    /// with the top row). The first [`MIN_ROWS`] rows are kept whatever their score.
+    /// with the top row). The top row is kept whatever its score.
     pub min_score: f64,
     /// The rows to skip, counted after the relevance cut and before the caps, so the caps bound the page and not the
     /// skipped rows. An offset at or past the last kept row returns no rows.
@@ -100,8 +101,8 @@ pub fn page_len(row_texts: &[String], max_rows: usize, max_tokens: usize) -> usi
 /// scores fall and the kept rows are a prefix. A top score of 0 makes every row relevant.
 fn relevant_rows(ranked: &[RankedBlock], min_score: f64) -> usize {
     let Some(top) = ranked.first() else { return 0 };
-    let floor = min_score * top.final_score;
-    let above = ranked.iter().take_while(|row| row.final_score >= floor).count();
+    let threshold = min_score * top.final_score;
+    let above = ranked.iter().take_while(|row| row.final_score >= threshold).count();
     above.max(MIN_ROWS.min(ranked.len()))
 }
 
@@ -111,7 +112,7 @@ fn relevant_rows(ranked: &[RankedBlock], min_score: f64) -> usize {
 /// `row_texts` holds the text that is printed for each block, in the same order; the token cap counts that text, not
 /// the block's code. Blocks are never split or reordered. The relevance cut keeps the rows scoring at least
 /// [`Budget::min_score`] times the top score, and at least [`MIN_ROWS`] rows; the row cap then applies to what it kept,
-/// so a `max_results` below [`MIN_ROWS`] wins. The token cut falls at the first block that would break the cap, so a row
+/// so a `max_results` of 0 keeps none. The token cut falls at the first block that would break the cap, so a row
 /// larger than the whole token budget leaves no results. The offset skips rows of the relevant prefix before either cap
 /// counts, so the caps bound the page, and the relevance cut does not move with it. `total_before` is the count the caller had before any cut,
 /// which may exceed `ranked.len()` when an earlier stage already dropped candidates; the response is truncated whenever
@@ -244,39 +245,37 @@ mod tests {
     #[test]
     fn default_budget_is_the_agent_default() {
         assert_eq!(Budget::default(), Budget { max_results: 20, max_tokens: 20_000, min_score: 0.3, offset: 0 });
-        assert_eq!(MIN_ROWS, 8);
+        assert_eq!(MIN_ROWS, 1);
     }
 
     #[test]
     fn a_row_is_kept_when_it_scores_at_least_the_fraction_of_the_top_score() {
-        // 0.5 * 0.5 is exactly 0.25 in binary, so the boundary is exact. Nine rows lie above it, so the floor of 8
-        // does not decide these.
+        // 0.5 * 0.5 is exactly 0.25 in binary, so the boundary is exact.
         assert_eq!(relevant(&[vec![0.5; 9], vec![0.25, 0.2499, 0.1]].concat(), 0.5), one_to(10));
         assert_eq!(relevant(&[vec![1.0; 9], vec![0.5, 0.4999]].concat(), 0.5), one_to(10));
         assert_eq!(relevant(&[vec![8.0, 4.0], vec![2.4; 8], vec![2.3999, 0.1]].concat(), 0.3), one_to(10));
     }
 
     #[test]
-    fn the_first_eight_rows_are_kept_whatever_their_score() {
-        assert_eq!(relevant(&then(&[1.0], 0.05, 11), 0.3), one_to(8));
-        assert_eq!(relevant(&then(&[1.0; 3], 0.05, 9), 0.3), one_to(8));
+    fn rows_below_the_fraction_are_cut_however_few_rows_reach_it() {
+        assert_eq!(relevant(&then(&[1.0], 0.05, 11), 0.3), [1]);
+        assert_eq!(relevant(&then(&[1.0; 3], 0.05, 9), 0.3), one_to(3));
         assert_eq!(relevant(&then(&[1.0; 8], 0.01, 4), 0.3), one_to(8));
         assert_eq!(relevant(&then(&[1.0; 9], 0.01, 3), 0.3), one_to(9));
     }
 
     #[test]
-    fn fewer_rows_than_the_floor_are_all_kept() {
+    fn a_short_result_keeps_only_the_rows_that_reach_the_cut() {
         assert_eq!(relevant(&[], 0.3), Vec::<usize>::new());
         assert_eq!(relevant(&[1.0], 0.3), [1]);
-        assert_eq!(relevant(&[1.0, 0.0], 0.3), [1, 2]);
-        assert_eq!(relevant(&then(&[1.0], 0.0, 6), 0.3), one_to(7));
-        assert_eq!(relevant(&then(&[1.0], 0.0, 7), 0.3), one_to(8));
+        assert_eq!(relevant(&[1.0, 0.0], 0.3), [1]);
+        assert_eq!(relevant(&then(&[1.0], 0.0, 6), 0.3), [1]);
     }
 
     #[test]
     fn a_row_that_ties_with_the_top_is_kept_at_the_strictest_fraction() {
         assert_eq!(relevant(&[vec![1.0; 10], vec![0.99, 0.1]].concat(), 1.0), one_to(10));
-        assert_eq!(relevant(&then(&[1.0], 0.9, 11), 1.0), one_to(8));
+        assert_eq!(relevant(&then(&[1.0], 0.9, 11), 1.0), [1]);
     }
 
     #[test]
@@ -290,12 +289,13 @@ mod tests {
     }
 
     #[test]
-    fn a_not_a_number_score_ends_the_relevant_rows_but_the_floor_still_holds() {
-        assert_eq!(relevant(&then(&[1.0, f64::NAN], 0.9, 10), 0.3), one_to(8));
+    fn a_not_a_number_score_ends_the_relevant_rows_but_the_top_row_is_kept() {
+        assert_eq!(relevant(&then(&[1.0, f64::NAN], 0.9, 10), 0.3), [1]);
+        assert_eq!(relevant(&[f64::NAN, 1.0], 0.3), [1]);
     }
 
     #[test]
-    fn the_row_cap_wins_over_the_floor_and_over_the_relevance_cut() {
+    fn the_row_cap_wins_over_the_relevance_cut() {
         let at = |max_results, scores: &[f64]| {
             let ranked = scored(scores);
             let total = ranked.len();
@@ -524,7 +524,7 @@ mod tests {
     }
 
     #[test]
-    fn the_row_cap_wins_over_the_floor_on_a_later_page_too() {
+    fn the_row_cap_bounds_a_later_page_too() {
         assert_eq!(ranks(&page(&[1.0; 10], 2, 3)), [3, 4, 5]);
     }
 
