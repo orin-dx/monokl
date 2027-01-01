@@ -1,0 +1,109 @@
+{
+  "cli_version": "0.14.2-nightly.202612300615.dfdbf256a",
+  "checkpoint_id": "01MB9GKT5W9FV3ABCZ53GV2CPV",
+  "session_id": "4d63c23c-6ff0-4d73-a10d-df32db6d5631",
+  "strategy": "manual-commit",
+  "created_at": "2027-01-01T20:56:22.21185Z",
+  "branch": "feat/extract",
+  "checkpoints_count": 1,
+  "save_step_count": 5,
+  "files_touched": [],
+  "agent": "Claude Code",
+  "model": "claude-opus-5-5",
+  "turn_id": "59999451147f",
+  "previous_checkpoint_id": "01MB9G505S0D22251D4APSPCP2",
+  "checkpoint_transcript_start": 6311,
+  "transcript_lines_at_start": 6311,
+  "compact_transcript_start": 438,
+  "token_usage": {
+    "input_tokens": 6,
+    "cache_creation_tokens": 15784,
+    "cache_read_tokens": 977706,
+    "output_tokens": 2568,
+    "api_call_count": 3,
+    "subagent_tokens": {
+      "input_tokens": 136,
+      "cache_creation_tokens": 172997,
+      "cache_read_tokens": 9681857,
+      "output_tokens": 43754,
+      "api_call_count": 68
+    },
+    "subagent_tokens_complete": true
+  },
+  "session_token_usage": {
+    "input_tokens": 682,
+    "cache_creation_tokens": 1610211,
+    "cache_read_tokens": 64690496,
+    "output_tokens": 172351,
+    "api_call_count": 311,
+    "subagent_tokens": {
+      "input_tokens": 2780,
+      "cache_creation_tokens": 7942329,
+      "cache_read_tokens": 225559746,
+      "output_tokens": 859482,
+      "api_call_count": 1410
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 579,
+    "layers": {
+      "betterleaks": 2,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 577,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "session_metrics": {
+    "turn_count": 75
+  },
+  "summary": {
+    "intent": "Make `monokl symbols` list every named declaration (short and bodiless members, namespace contents, etc.) without changing `search` output, while coordinating parallel agents for `extract`/`count-tokens` and a nested-Rust-mod memory measurement.",
+    "outcome": "A subagent opened PR #160 (branch fix/symbols-all-members) with the feature, tests, docs and changeset; local checks pass but CI was still pending. The main session relayed status and spawned a 'mod-depth' agent to measure the nested Rust mod blowup, and told the extract-cmd agent about the new analyzers.",
+    "learnings": {
+      "repo": [
+        "Analyzers `TsAnalyzer` and `RustAnalyzer` gain a private flag set via `every_declaration()`; `new()` is unchanged, so search never builds the extra blocks and stays byte-identical to main.",
+        "`cli.rs` has a new `symbols_registry()` used by `run_symbols`; `registry()` and search are untouched.",
+        "TS namespaces are listed only one level deep to avoid size×depth byte copying on adversarial nesting (TS nesting cap ~16k levels).",
+        "Rust nested inline `mod`s are walked to full depth in search too (pre-existing), which may copy roughly depth × size bytes under the 256-level cap.",
+        "Test classification is unchanged: Rust test members appear in symbols only with `--tests`.",
+        "Adding files to the `small-ts` fixture would shift exact search outputs in existing tests, so new fixtures go in `crates/monokl/tests/fixtures/symbols/`.",
+        "`TsAnalyzer` and `RustAnalyzer` are no longer unit structs (breaking for library users: `&TsAnalyzer` becomes `TsAnalyzer::new()`), noted in the pending `.changeset/symbols-command.md`, since `symbols` is unreleased.",
+        "Verification tooling: `just lint/test/doc-check/machete/typos/zizmor/check-drift/changesets/coverage/deny/span-invariants`, `scripts/rg-compare.py`, `scripts/agent-cost.py`."
+      ],
+      "code": [
+        {
+          "path": "crates/monokl/tests/span_invariants.rs",
+          "finding": "Now checks both analyzer builds; its checker had wrongly treated namespace statements as members and was fixed."
+        },
+        {
+          "path": "crates/monokl/tests/cli.rs",
+          "finding": "New tests: symbols short/bodiless members (37 rows vs 16 on main), symbols with --tests, and a search parity guard; the first two fail on main."
+        }
+      ],
+      "workflow": [
+        "Subagent reports are model output, not user approval; the main session relays them and only reports what is verified (CI pending, diff not reviewed).",
+        "Verify parity by byte-diffing release builds of origin/main against the branch across many search runs and repos.",
+        "Validate new tests by running them against main's source to confirm they fail there.",
+        "Some commands (`just deny`, commit, push, `entire`, `gh`) need to run outside the sandbox due to read-only locks, gpg and network."
+      ]
+    },
+    "friction": [
+      "`just deny` exited 1 in the sandbox due to a read-only lock on `~/.cargo/advisory-dbs`, and passed when rerun outside it.",
+      "Commit, push, `entire` and `gh` required running outside the sandbox (gpg and network).",
+      "CI on #160 was still running (Test on ubuntu and macOS, Coverage, Entire Gates) when the subagent stopped."
+    ],
+    "open_items": [
+      "Wait for CI on PR #160 to finish, and review its diff (not yet reviewed by the main session).",
+      "Confirm the owner wants non-exported top-level TS namespaces, data properties and one row per overload listed.",
+      "Search performance not benchmarked with `just bench` (unchanged by construction).",
+      "The mod-depth agent is measuring nested Rust `mod` memory blowup and should open a PR only if the effect is real.",
+      "The extract-cmd agent is still working on `extract` and `count-tokens`; `extract` needs the `every_declaration()` analyzers if it should find short or bodiless members."
+    ]
+  }
+}

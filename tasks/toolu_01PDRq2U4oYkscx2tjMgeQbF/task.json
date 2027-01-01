@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01PDRq2U4oYkscx2tjMgeQbF",
+  "agent_id": "a1595a65b1133a82d",
+  "subagent_type": "wisp:verifier",
+  "task_description": "Verify extract and count-tokens",
+  "token_usage": {
+    "input_tokens": 76,
+    "cache_creation_tokens": 123828,
+    "cache_read_tokens": 3822280,
+    "output_tokens": 21423,
+    "api_call_count": 38
+  },
+  "started_at": "2027-01-01T12:46:19.63806-08:00",
+  "completed_at": "2027-01-01T12:54:53.970342-08:00"
+}

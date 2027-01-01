@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_017YCBNCTafoBa46bHkoeb2L",
+  "agent_id": "a3de9fedd0ef2a5d0",
+  "task_description": "Complete symbols member listing",
+  "token_usage": {
+    "input_tokens": 176,
+    "cache_creation_tokens": 199806,
+    "cache_read_tokens": 13850179,
+    "output_tokens": 71441,
+    "api_call_count": 88
+  },
+  "started_at": "2027-01-01T12:25:28.955656-08:00",
+  "completed_at": "2027-01-01T12:50:28.708895-08:00"
+}
