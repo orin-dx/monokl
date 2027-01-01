@@ -423,6 +423,11 @@ fn text_search_diagnostics(found: &TextSearchResult) -> Vec<Diagnostic> {
     if found.non_utf8_paths > 0 {
         diagnostics.push(skipped(None, format!("{} files skipped: path is not valid UTF-8", found.non_utf8_paths)));
     }
+    if found.binary_sources > 0 {
+        let n = found.binary_sources;
+        let files = if n == 1 { "file" } else { "files" };
+        diagnostics.push(skipped(None, format!("{n} source {files} skipped: binary (holds a NUL byte)")));
+    }
     if found.walk_errors_without_path > 0 {
         diagnostics.push(skipped(
             None,
@@ -1804,6 +1809,7 @@ class Foo {
             unreadable: vec![Utf8PathBuf::from("/r/a.ts"), Utf8PathBuf::from("/r/b.ts")],
             non_utf8_paths: 2,
             walk_errors_without_path: 3,
+            binary_sources: 4,
             ..TextSearchResult::default()
         };
         let unreadable = "file could not be read";
@@ -1813,8 +1819,14 @@ class Foo {
                 (DiagnosticKind::Skipped, Some("/r/a.ts"), unreadable),
                 (DiagnosticKind::Skipped, Some("/r/b.ts"), unreadable),
                 (DiagnosticKind::Skipped, None, "2 files skipped: path is not valid UTF-8"),
+                (DiagnosticKind::Skipped, None, "4 source files skipped: binary (holds a NUL byte)"),
                 (DiagnosticKind::Skipped, None, "3 directory walk errors did not name a UTF-8 path"),
             ]
+        );
+        let one_binary = TextSearchResult { binary_sources: 1, ..TextSearchResult::default() };
+        assert_eq!(
+            summary(&text_search_diagnostics(&one_binary)),
+            [(DiagnosticKind::Skipped, None, "1 source file skipped: binary (holds a NUL byte)")]
         );
         assert!(text_search_diagnostics(&TextSearchResult::default()).is_empty());
     }
