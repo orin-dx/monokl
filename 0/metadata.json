@@ -1,0 +1,94 @@
+{
+  "cli_version": "0.14.2-nightly.202612300615.dfdbf256a",
+  "checkpoint_id": "01MB7AG4F6Y8XPN0N6M8V4HQRR",
+  "session_id": "4d63c23c-6ff0-4d73-a10d-df32db6d5631",
+  "strategy": "manual-commit",
+  "created_at": "2027-01-01T00:30:59.619108Z",
+  "branch": "docs/freeze-decision-log",
+  "checkpoints_count": 7,
+  "files_touched": [
+    "AGENTS.md",
+    "CONTRIBUTING.md",
+    "docs/adr/README.md",
+    "docs/spec/05-research-and-decisions.md",
+    "scripts/check-changesets.py"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-opus-5-5",
+  "turn_id": "ae0f953364e8",
+  "previous_checkpoint_id": "01MB7ADSD2Z2W6FPXZDCQ9RPWT",
+  "checkpoint_transcript_start": 2805,
+  "transcript_lines_at_start": 2805,
+  "compact_transcript_start": 205,
+  "token_usage": {
+    "input_tokens": 20,
+    "cache_creation_tokens": 11777,
+    "cache_read_tokens": 2601164,
+    "output_tokens": 4905,
+    "api_call_count": 10
+  },
+  "session_token_usage": {
+    "input_tokens": 360,
+    "cache_creation_tokens": 448147,
+    "cache_read_tokens": 28186965,
+    "output_tokens": 79536,
+    "api_call_count": 161,
+    "subagent_tokens": {
+      "input_tokens": 1134,
+      "cache_creation_tokens": 4824493,
+      "cache_read_tokens": 103830344,
+      "output_tokens": 341456,
+      "api_call_count": 588
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 250,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 250,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "session_metrics": {
+    "turn_count": 34
+  },
+  "summary": {
+    "intent": "Resolve a merge conflict in cli.rs (keeping the row limit), push three branches after lint and tests pass, then open a separate PR that freezes the decision log in the project's guidance docs.",
+    "outcome": "The cli.rs conflict was resolved and three branches were committed, linted, tested and pushed conditionally. The freeze branch updated AGENTS.md, CONTRIBUTING.md, docs/adr/README.md, docs/spec/05-research-and-decisions.md and the changeset checker messages. Changeset and typos checks passed, the checker's 9 tests passed, and the branch was pushed and linked to trail 366.",
+    "learnings": {
+      "repo": [
+        "Work is done in per-task git worktrees (e.g. .claude/worktrees/robust-hard-deadline), with a separate worktree for the freeze PR.",
+        "Decision-log guidance is spread across AGENTS.md, CONTRIBUTING.md, docs/adr/README.md and docs/spec/05-research-and-decisions.md, so policy changes need edits in all of them.",
+        "scripts/check-changesets.py has error messages that point contributors to the decision log, so they must be updated alongside doc changes. The script has its own test suite of 9 tests.",
+        "The repo has doc checks for changesets and typos that should be run before pushing doc changes.",
+        "Branches are linked to trails (here trail 366, 'Every merge is verified together')."
+      ],
+      "code": [
+        {
+          "path": "crates/monokl/src/cli.rs",
+          "finding": "Merge conflict was resolved by keeping the row limit; no specific line numbers were given in the transcript."
+        },
+        {
+          "path": "scripts/check-changesets.py",
+          "finding": "Checker error messages referenced the decision log and were updated to match the freeze; the checker has 9 tests that pass."
+        }
+      ],
+      "workflow": [
+        "Gate pushes on lint and tests passing, so each branch pushes only if both succeed.",
+        "Search for references to a policy (such as error messages in scripts and tests) beyond the docs, to keep them consistent.",
+        "Run the checker's own tests after changing its messages to confirm nothing broke."
+      ]
+    },
+    "friction": [
+      "A merge conflict in cli.rs required manual resolution before the three branches could be tested and pushed."
+    ],
+    "open_items": []
+  }
+}

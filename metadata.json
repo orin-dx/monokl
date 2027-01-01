@@ -1,0 +1,47 @@
+{
+  "cli_version": "0.14.2-nightly.202612300615.dfdbf256a",
+  "checkpoint_id": "01MB7AG4F6Y8XPN0N6M8V4HQRR",
+  "strategy": "manual-commit",
+  "branch": "docs/freeze-decision-log",
+  "checkpoints_count": 7,
+  "files_touched": [
+    "AGENTS.md",
+    "CONTRIBUTING.md",
+    "docs/adr/README.md",
+    "docs/spec/05-research-and-decisions.md",
+    "scripts/check-changesets.py"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 20,
+    "cache_creation_tokens": 11777,
+    "cache_read_tokens": 2601164,
+    "output_tokens": 4905,
+    "api_call_count": 10
+  },
+  "redaction": {
+    "replacements": 250,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 250,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "written_by_commits": [
+    "ede2ad9e9b1dc03eea6ea6ee0ae94d5e9d7e6a78"
+  ]
+}
