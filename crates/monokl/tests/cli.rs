@@ -881,6 +881,37 @@ fn help_ties_min_score_to_the_relevance_column() {
 }
 
 #[test]
+fn a_search_that_cannot_stop_at_its_timeout_is_ended_soon_after() {
+    // Parsing nested arrow function defaults takes seconds per file and no deadline check runs inside a parse. A later
+    // bound may refuse such a file at once; either way the search must end within its timeout and the grace.
+    let dir = tempfile::tempdir().unwrap();
+    let nest = format!("export const needle = {}1{};\n", "(a=".repeat(4_000), ")".repeat(4_000));
+    for name in ["a.ts", "b.ts", "c.ts", "d.ts"] {
+        std::fs::write(dir.path().join(name), &nest).unwrap();
+    }
+    let started = std::time::Instant::now();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_monokl"))
+        .args(["search", "needle", ".", "--timeout", "0.5"])
+        .current_dir(dir.path())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let limit =
+        std::time::Duration::from_secs_f64(0.5) + monokl::cli::HARD_STOP_GRACE + std::time::Duration::from_secs(3);
+    while child.try_wait().unwrap().is_none() {
+        if started.elapsed() > limit {
+            child.kill().unwrap();
+            panic!("still running after {limit:?}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(stderr(&output), "");
+}
+
+#[test]
 fn a_timeout_too_long_to_be_a_deadline_never_expires_and_does_not_panic() {
     for huge in ["1e19", "18446744073.709553", "1.8e19"] {
         let output = monokl(&["search", "format", ".", "--timeout", huge]);
