@@ -6,7 +6,7 @@ use michi::toon::Value;
 
 use super::sanitize;
 use crate::error::MonoklError;
-use crate::types::{Diagnostic, RankedBlock, SearchResponse};
+use crate::types::{CodeBlock, Diagnostic, RankedBlock, SearchResponse};
 
 /// A text cell, with each character a reader cannot see or a terminal acts on shown as an escape and added to
 /// `escaped` (see [`sanitize::escape`]). Every text cell of a row goes through here, so none can skip the escape.
@@ -223,15 +223,19 @@ pub fn search_row_texts(blocks: &[RankedBlock], snippet_lines: usize) -> Vec<Str
     let mut escaped = 0;
     let mut texts = Vec::with_capacity(blocks.len());
     for chunk in blocks.chunks(MAX_ROWS) {
-        let rows: Vec<Vec<Value>> =
+        let rows =
             chunk.iter().map(|block| search_row(block, top_score, snippet_lines, &mut escaped).to_vec()).collect();
-        let rendered =
-            michi::AgentResponse::new("search").items(rows, SEARCH_FIELDS.as_slice()).render(michi::OutputFormat::Text);
-        // Rows are the indented lines under the header. michi prints blocks that are not rows (`truncated[N]{..}:` for
-        // a cut cell, `totalCount`) at column 0 after them, and those must not count as rows.
-        texts.extend(rendered.lines().skip(1).take_while(|line| line.starts_with(' ')).map(str::to_owned));
+        texts.extend(row_lines("search", &SEARCH_FIELDS, rows));
     }
     texts
+}
+
+/// The lines michi prints for `rows` in one table of `fields`, indentation included and newlines left out.
+fn row_lines(command: &str, fields: &[&str], rows: Vec<Vec<Value>>) -> Vec<String> {
+    let rendered = michi::AgentResponse::new(command).items(rows, fields).render(michi::OutputFormat::Text);
+    // Rows are the indented lines under the header. michi prints blocks that are not rows (`truncated[N]{..}:` for a cut
+    // cell, `totalCount`) at column 0 after them, and those must not count as rows.
+    rendered.lines().skip(1).take_while(|line| line.starts_with(' ')).map(str::to_owned).collect()
 }
 
 /// Renders a search response as a TOON table of its rows, followed by the truncation count and hints. Each row's
@@ -345,6 +349,86 @@ fn diagnostic_lines(diagnostics: &[Diagnostic]) -> Vec<String> {
             None => message.to_owned(),
         })
         .collect()
+}
+
+const SYMBOLS_FIELDS: [&str; 7] = ["file", "lineStart", "lineEnd", "nodeKind", "parent", "name", "symbolSignature"];
+
+/// The most rows one symbols table can print, for the reason [`MAX_ROWS`] gives.
+pub const MAX_SYMBOL_ROWS: usize = michi::toon::MAX_CELLS / SYMBOLS_FIELDS.len();
+
+/// The cells of one symbols row; `escaped` counts the characters shown as escapes.
+fn symbol_row(block: &CodeBlock, escaped: &mut usize) -> [Value; 7] {
+    [
+        text_cell(block.file.as_str(), escaped),
+        Value::from(block.line_start),
+        Value::from(block.line_end),
+        text_cell(block.node_kind.as_str(), escaped),
+        parent_cell(block.parent.as_ref(), escaped),
+        opt_cell(block.name.as_deref(), escaped),
+        opt_cell(signature_cell(block).as_deref(), escaped),
+    ]
+}
+
+/// The line `monokl symbols` prints for each of `blocks`, as [`search_row_texts`] does for search, so the token cap
+/// counts what the reader receives.
+pub fn symbol_row_texts(blocks: &[CodeBlock]) -> Vec<String> {
+    let mut escaped = 0;
+    let mut texts = Vec::with_capacity(blocks.len());
+    for chunk in blocks.chunks(MAX_SYMBOL_ROWS) {
+        let rows = chunk.iter().map(|block| symbol_row(block, &mut escaped).to_vec()).collect();
+        texts.extend(row_lines("symbols", &SYMBOLS_FIELDS, rows));
+    }
+    texts
+}
+
+/// One page of a symbols listing, as the CLI cut it.
+#[derive(Debug, Clone, Copy)]
+pub struct SymbolsPage<'a> {
+    /// The rows of the page.
+    pub rows: &'a [CodeBlock],
+    /// How many symbols the listing has, over every page.
+    pub total: usize,
+    /// How many symbols come before the page.
+    pub offset: usize,
+    /// What was skipped or only partly understood.
+    pub diagnostics: &'a [Diagnostic],
+}
+
+/// Renders a page of symbols as a TOON table, followed by the count and a hint naming the next `--offset` when rows were
+/// left out, then one line per diagnostic. Escapes are as in [`render_search`].
+pub fn render_symbols(page: &SymbolsPage<'_>) -> String {
+    let mut escaped = 0;
+    let rows: Vec<Vec<Value>> = page.rows.iter().map(|block| symbol_row(block, &mut escaped).to_vec()).collect();
+    let fields = SYMBOLS_FIELDS.iter().map(|field| (*field).to_owned()).collect();
+    let section = michi::Section::toon("symbols", fields, rows).total_count(Some(page.total));
+    let shown = michi::TruncationOutcome::new(page.rows.iter().collect(), page.total);
+    let mut hints: Vec<michi::Hint> = shown.hint(symbols_guidance(page)).into_iter().collect();
+    hints.extend(
+        diagnostic_lines(page.diagnostics)
+            .into_iter()
+            .map(|line| michi::Hint::new(sanitize::escape(&line, &mut escaped).into_owned())),
+    );
+    if escaped > 0 {
+        hints.push(michi::Hint::new(sanitize::note(escaped)));
+    }
+    michi::AgentResponse::new("symbols").section(section).hints(hints).render(michi::OutputFormat::Text)
+}
+
+/// What the hint under a cut symbols page tells a reader to do to see more: the next `--offset`, or `--max-tokens` when
+/// the next row alone is larger than the budget. A page that reaches the last row says so, since only earlier rows
+/// were left out.
+fn symbols_guidance(page: &SymbolsPage<'_>) -> String {
+    let shown = page.rows.len();
+    let end = page.offset.saturating_add(shown);
+    if shown == 0 && page.offset >= page.total {
+        format!("offset {} is past the last of {} rows", page.offset, page.total)
+    } else if end >= page.total {
+        "last page".to_owned()
+    } else if shown == 0 {
+        "--max-tokens N for more".to_owned()
+    } else {
+        format!("next: --offset {end}")
+    }
 }
 
 #[cfg(test)]
@@ -1884,5 +1968,113 @@ help[1]: "1 invisible or control character is shown as a \\u{XXXX} escape""#
                 prop_assert!(!forbidden(c) || joins_symbols, "{:?} at {i} in {rendered:?}", c);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod symbols_tests {
+    use camino::Utf8PathBuf;
+
+    use super::*;
+    use crate::types::{DiagnosticKind, ParentContext, SymbolKind};
+
+    fn symbol(name: &str, line: usize, parent: Option<&str>) -> CodeBlock {
+        let code = format!("function {name}() {{}}");
+        CodeBlock {
+            file: Utf8PathBuf::from("src/a.ts"),
+            line_start: line,
+            line_end: line + 2,
+            node_kind: if parent.is_some() { SymbolKind::Method } else { SymbolKind::Function },
+            span: 0..code.len(),
+            parent_index: parent.map(|_| 0),
+            name: Some(name.to_owned()),
+            symbol_signature: Some(format!("function {name}()")),
+            signature_span: Some(0..code.len()),
+            where_start: None,
+            code,
+            matched_lines: Vec::new(),
+            parent: parent.map(|name| ParentContext { kind: SymbolKind::Class, name: name.to_owned() }),
+        }
+    }
+
+    fn page<'a>(rows: &'a [CodeBlock], total: usize, offset: usize, diagnostics: &'a [Diagnostic]) -> String {
+        render_symbols(&SymbolsPage { rows, total, offset, diagnostics })
+    }
+
+    #[test]
+    fn a_whole_listing_is_a_table_with_no_count_or_hint() {
+        let rows = [symbol("alpha", 1, None), symbol("beta", 4, Some("Holder"))];
+        assert_eq!(
+            page(&rows, 2, 0, &[]),
+            "symbols[2]{file,lineStart,lineEnd,nodeKind,parent,name,symbolSignature}:\n  \
+             src/a.ts,1,3,function,null,alpha,function alpha()\n  \
+             src/a.ts,4,6,method,class Holder,beta,function beta()"
+        );
+    }
+
+    #[test]
+    fn a_cut_listing_counts_the_symbols_and_names_the_next_offset() {
+        let rows = [symbol("beta", 4, None)];
+        assert_eq!(
+            page(&rows, 5, 2, &[]),
+            "symbols[1]{file,lineStart,lineEnd,nodeKind,parent,name,symbolSignature}:\n  \
+             src/a.ts,4,6,function,null,beta,function beta()\ntotalCount: 5\nhelp[1]: \"showing 1 of 5; next: --offset 3\""
+        );
+    }
+
+    #[test]
+    fn the_last_page_says_it_is_the_last() {
+        let rows = [symbol("beta", 4, None)];
+        assert_eq!(
+            page(&rows, 3, 2, &[]),
+            "symbols[1]{file,lineStart,lineEnd,nodeKind,parent,name,symbolSignature}:\n  \
+             src/a.ts,4,6,function,null,beta,function beta()\ntotalCount: 3\nhelp[1]: showing 1 of 3; last page"
+        );
+    }
+
+    #[test]
+    fn an_offset_past_the_end_says_how_many_rows_there_are() {
+        assert_eq!(
+            page(&[], 2, 5, &[]),
+            "symbols: []\ntotalCount: 2\nhelp[1]: showing 0 of 2; offset 5 is past the last of 2 rows"
+        );
+    }
+
+    #[test]
+    fn a_first_row_larger_than_the_token_budget_names_the_max_tokens_flag() {
+        assert_eq!(
+            page(&[], 2, 0, &[]),
+            "symbols: []\ntotalCount: 2\nhelp[1]: showing 0 of 2; --max-tokens N for more"
+        );
+    }
+
+    #[test]
+    fn diagnostics_follow_the_rows_and_an_escaped_character_is_counted() {
+        let rows = [symbol("al\u{202e}pha", 1, None)];
+        let diagnostics = [Diagnostic {
+            kind: DiagnosticKind::Skipped,
+            path: Some(Utf8PathBuf::from("notes.md")),
+            message: "no analyzer for this file".to_owned(),
+        }];
+        let text = page(&rows, 1, 0, &diagnostics);
+        let help = text.lines().last().unwrap();
+        assert_eq!(
+            help,
+            "help[2]: \"1 file skipped: no analyzer for this file: notes.md\",\"2 invisible or control characters are shown as \\\\u{XXXX} escapes\""
+        );
+    }
+
+    #[test]
+    fn row_texts_are_the_rows_the_table_prints() {
+        let rows = [symbol("alpha", 1, None), symbol("beta", 4, Some("Holder"))];
+        let table = page(&rows, 2, 0, &[]);
+        let printed: Vec<&str> = table.lines().skip(1).collect();
+        assert_eq!(symbol_row_texts(&rows), printed);
+    }
+
+    #[test]
+    fn max_symbol_rows_is_the_most_rows_one_michi_table_of_symbol_columns_holds() {
+        assert!(MAX_SYMBOL_ROWS * SYMBOLS_FIELDS.len() <= michi::toon::MAX_CELLS);
+        assert!((MAX_SYMBOL_ROWS + 1) * SYMBOLS_FIELDS.len() > michi::toon::MAX_CELLS);
     }
 }

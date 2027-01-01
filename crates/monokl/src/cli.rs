@@ -14,14 +14,15 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use crate::analysis::lang::{Language, TEST_DIRS};
 use crate::analysis::registry::AnalyzerRegistry;
-use crate::budget::{Budget, apply_budget};
+use crate::budget::{Budget, apply_budget, page_len};
 use crate::error::MonoklError;
 use crate::output::agent::{
-    DEFAULT_SNIPPET_LINES, MAX_ROWS, MAX_SNIPPET_LINES, SearchView, ToDomainError, render_search, search_row_texts,
+    DEFAULT_SNIPPET_LINES, MAX_ROWS, MAX_SNIPPET_LINES, MAX_SYMBOL_ROWS, SearchView, SymbolsPage, ToDomainError,
+    render_search, render_symbols, search_row_texts, symbol_row_texts,
 };
-use crate::pipeline::{SearchRequest, search_with_timeout};
+use crate::pipeline::{SearchRequest, SymbolsRequest, search_with_timeout, symbols};
 use crate::text_search::DEFAULT_MAX_FILES;
-use crate::types::{Diagnostic, DiagnosticKind};
+use crate::types::{CodeBlock, Diagnostic, DiagnosticKind};
 
 /// AST-aware code search for coding agents.
 #[derive(Debug, Parser)]
@@ -35,6 +36,8 @@ struct Cli {
 enum Command {
     /// Searches a directory and prints the matching code blocks, best first.
     Search(SearchArgs),
+    /// Lists the functions, classes, types and other named declarations of files, in file and line order.
+    Symbols(SymbolsArgs),
     /// Prints the file rules of every language as JSON, for the scripts that compare monokl with ripgrep.
     #[command(hide = true)]
     LanguageRules,
@@ -82,6 +85,22 @@ struct SearchArgs {
     /// Stops after this many seconds and prints what was found so far, marked as a partial result. 0 means no limit.
     #[arg(long, value_name = "SECONDS", default_value = "30", value_parser = parse_timeout)]
     timeout: f64,
+}
+
+#[derive(Debug, Args)]
+struct SymbolsArgs {
+    /// The files to list. A directory, or a file of a language monokl does not read, is reported and skipped.
+    #[arg(required = true)]
+    files: Vec<Utf8PathBuf>,
+    /// Also lists test code inside the files: Rust items under `#[cfg(test)]` or `#[test]`.
+    #[arg(long)]
+    tests: bool,
+    /// Skips this many symbols and prints the next page.
+    #[arg(long, value_name = "N", default_value_t = 0)]
+    offset: usize,
+    /// The most estimated tokens (one per three bytes) across the printed rows.
+    #[arg(long, default_value_t = Budget::default().max_tokens)]
+    max_tokens: usize,
 }
 
 /// Reads `--timeout`: a non-negative number of seconds, fractions allowed.
@@ -166,6 +185,10 @@ where
                 Err(text) => exit_code(writeln!(err, "{text}"), ExitCode::FAILURE),
             }
         }
+        Command::Symbols(args) => match run_symbols(&args) {
+            Ok(text) => exit_code(writeln!(out, "{text}"), ExitCode::SUCCESS),
+            Err(text) => exit_code(writeln!(err, "{text}"), ExitCode::FAILURE),
+        },
         Command::LanguageRules => exit_code(writeln!(out, "{}", language_rules_json()), ExitCode::SUCCESS),
     }
 }
@@ -226,17 +249,7 @@ fn run_search(args: &SearchArgs) -> Result<String, String> {
 
     let mut ranked = result.ranked;
     let mut diagnostics = result.diagnostics;
-    // Paths print relative to the working directory when they are under it, so every row spends fewer tokens.
-    if let Some(cwd) = std::env::current_dir().ok().and_then(|dir| Utf8PathBuf::from_path_buf(dir).ok()) {
-        for block in &mut ranked {
-            relativize(&mut block.block.file, &cwd);
-        }
-        for diagnostic in &mut diagnostics {
-            if let Some(path) = &mut diagnostic.path {
-                relativize(path, &cwd);
-            }
-        }
-    }
+    relativize_all(ranked.iter_mut().map(|block| &mut block.block), &mut diagnostics);
     if result.ceiling_hit {
         diagnostics.push(Diagnostic {
             kind: DiagnosticKind::Warning,
@@ -252,6 +265,31 @@ fn run_search(args: &SearchArgs) -> Result<String, String> {
     let row_texts = search_row_texts(&ranked, view.snippet_lines);
     let response = apply_budget(ranked, total_before, &budget, &row_texts, diagnostics);
     Ok(render_search(&response, &view))
+}
+
+fn run_symbols(args: &SymbolsArgs) -> Result<String, String> {
+    let request = SymbolsRequest { files: &args.files, allow_tests: args.tests };
+    let result = symbols(&registry(), &request).map_err(|e| error_text(&e))?;
+    let mut blocks = result.symbols;
+    let mut diagnostics = result.diagnostics;
+    relativize_all(blocks.iter_mut(), &mut diagnostics);
+    let texts = symbol_row_texts(&blocks);
+    let start = args.offset.min(blocks.len());
+    let page = texts.get(start..).unwrap_or_default();
+    let shown = page_len(page, MAX_SYMBOL_ROWS, args.max_tokens);
+    let rows = blocks.get(start..start + shown).unwrap_or_default();
+    Ok(render_symbols(&SymbolsPage { rows, total: blocks.len(), offset: args.offset, diagnostics: &diagnostics }))
+}
+
+/// Prints paths relative to the working directory when they are under it, so every row spends fewer tokens.
+fn relativize_all<'a>(blocks: impl Iterator<Item = &'a mut CodeBlock>, diagnostics: &mut [Diagnostic]) {
+    let Some(cwd) = std::env::current_dir().ok().and_then(|dir| Utf8PathBuf::from_path_buf(dir).ok()) else { return };
+    for block in blocks {
+        relativize(&mut block.file, &cwd);
+    }
+    for path in diagnostics.iter_mut().filter_map(|diagnostic| diagnostic.path.as_mut()) {
+        relativize(path, &cwd);
+    }
 }
 
 /// Starts the watchdog that ends a search [`HARD_STOP_GRACE`] after its timeout, or none when it has no timeout.
@@ -396,7 +434,7 @@ mod tests {
         let search = Cli::try_parse_from(["monokl", "search", "alpha", "--timeout", "0.5"]).unwrap().command;
         let args = match search {
             Command::Search(args) => Some(args),
-            Command::LanguageRules => None,
+            Command::Symbols(_) | Command::LanguageRules => None,
         }
         .unwrap();
         let message = hard_stop_message(Duration::from_millis(500));
@@ -417,6 +455,17 @@ mod tests {
         assert_eq!(code, ExitCode::SUCCESS);
         assert!(out.contains("Searches a directory"), "got: {out}");
         assert_eq!(err, "");
+    }
+
+    #[test]
+    fn help_lists_the_symbols_command_and_its_flags() {
+        let (_, out, _) = run_args(&["--help"]);
+        assert!(out.contains("symbols  Lists the functions, classes, types"), "got: {out}");
+        let (code, out, _) = run_args(&["symbols", "--help"]);
+        assert_eq!(code, ExitCode::SUCCESS);
+        for flag in ["--tests", "--offset <N>", "--max-tokens <MAX_TOKENS>", "[default: 20000]"] {
+            assert!(out.contains(flag), "{flag}: {out}");
+        }
     }
 
     #[test]

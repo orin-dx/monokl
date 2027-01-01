@@ -1227,3 +1227,92 @@ help[1]: "5 invisible or control characters are shown as \\u{XXXX} escapes"
 "#
     );
 }
+
+const SYMBOLS_HEADER: &str = "symbols[9]{file,lineStart,lineEnd,nodeKind,parent,name,symbolSignature}:";
+
+#[test]
+fn symbols_lists_the_declarations_of_every_fixture_file_in_path_and_line_order() {
+    let output = monokl(&[
+        "symbols",
+        "src/utils/format.ts",
+        "src/utils/validation.ts",
+        "src/components/Button.tsx",
+        "src/hooks/useCart.ts",
+        "src/index.ts",
+    ]);
+    assert_eq!(stderr(&output), "");
+    assert!(output.status.success());
+    assert_eq!(
+        stdout(&output),
+        format!(
+            "{SYMBOLS_HEADER}\n  \
+             src/components/Button.tsx,4,9,interface,null,ButtonProps,null\n  \
+             src/components/Button.tsx,11,18,function,null,Button,\"function Button({{ label, price, onClick, disabled }}: ButtonProps)\"\n  \
+             src/hooks/useCart.ts,5,9,interface,null,CartItem,null\n  \
+             src/hooks/useCart.ts,11,25,function,null,useCart,function useCart()\n  \
+             src/utils/format.ts,1,3,function,null,formatCurrency,\"function formatCurrency(amount: number, currency: string = 'USD'): string\"\n  \
+             src/utils/format.ts,5,8,function,null,truncateString,\"function truncateString(str: string, maxLength: number): string\"\n  \
+             src/utils/validation.ts,3,6,interface,null,ValidationResult,null\n  \
+             src/utils/validation.ts,8,12,function,null,validatePrice,\"function validatePrice(price: number): ValidationResult\"\n  \
+             src/utils/validation.ts,14,14,typeAlias,null,PriceValidator,null\n"
+        )
+    );
+}
+
+#[test]
+fn symbols_pages_by_tokens_and_names_the_next_offset() {
+    let first = monokl(&["symbols", "src/hooks/useCart.ts", "src/utils/validation.ts", "--max-tokens", "60"]);
+    assert!(first.status.success(), "stderr: {}", stderr(&first));
+    assert_eq!(
+        stdout(&first),
+        "symbols[2]{file,lineStart,lineEnd,nodeKind,parent,name,symbolSignature}:\n  \
+         src/hooks/useCart.ts,5,9,interface,null,CartItem,null\n  \
+         src/hooks/useCart.ts,11,25,function,null,useCart,function useCart()\n\
+         totalCount: 5\nhelp[1]: \"showing 2 of 5; next: --offset 2\"\n"
+    );
+    let next = monokl(&["symbols", "src/hooks/useCart.ts", "src/utils/validation.ts", "--offset", "2"]);
+    assert!(next.status.success(), "stderr: {}", stderr(&next));
+    assert_eq!(
+        stdout(&next),
+        "symbols[3]{file,lineStart,lineEnd,nodeKind,parent,name,symbolSignature}:\n  \
+         src/utils/validation.ts,3,6,interface,null,ValidationResult,null\n  \
+         src/utils/validation.ts,8,12,function,null,validatePrice,\"function validatePrice(price: number): ValidationResult\"\n  \
+         src/utils/validation.ts,14,14,typeAlias,null,PriceValidator,null\n\
+         totalCount: 5\nhelp[1]: showing 3 of 5; last page\n"
+    );
+}
+
+#[test]
+fn symbols_reports_a_directory_and_a_file_of_another_language_and_lists_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("src")).unwrap();
+    std::fs::write(dir.path().join("notes.md"), "# notes\n").unwrap();
+    std::fs::write(dir.path().join("src/lib.rs"), "pub fn total() -> u64 {\n    0\n}\n").unwrap();
+    let output = monokl_in(dir.path(), &["symbols", "src", "notes.md", "src/lib.rs"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "symbols[1]{file,lineStart,lineEnd,nodeKind,parent,name,symbolSignature}:\n  \
+         src/lib.rs,1,3,function,null,total,pub fn total() -> u64\n\
+         help[2]: \"1 file skipped: is a directory; name the files in it: src\",\"1 file skipped: no analyzer for this file: notes.md\"\n"
+    );
+}
+
+#[test]
+fn symbols_of_a_missing_file_fails_with_a_not_found_error_and_prints_no_rows() {
+    let output = monokl(&["symbols", "src/utils/format.ts", "src/missing.ts"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(
+        stderr(&output),
+        "error: not_found\nmessage: \"io: failed to read src/missing.ts\"\ncauses[1]: No such file or directory (os error 2)\nexit_code: 1\n"
+    );
+}
+
+#[test]
+fn symbols_with_no_file_is_a_usage_error() {
+    let output = monokl(&["symbols"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(stdout(&output), "");
+    assert!(stderr(&output).contains("<FILES>..."), "got: {}", stderr(&output));
+}

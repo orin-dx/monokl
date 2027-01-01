@@ -166,3 +166,13 @@ pub struct SearchResponse {
     pub truncated: bool,
     pub diagnostics: Vec<Diagnostic>,
 }
+
+/// The symbols command's result: the named blocks of the files asked for, uncapped.
+#[derive(Debug, Clone)]
+pub struct SymbolsResult {
+    /// Every block that declares a name, ordered by file path and then by where the block starts, a block before the
+    /// blocks inside it.
+    pub symbols: Vec<CodeBlock>,
+    /// What was skipped or only partly understood, in file path order.
+    pub diagnostics: Vec<Diagnostic>,
+}

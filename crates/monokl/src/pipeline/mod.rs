@@ -1,4 +1,4 @@
-//! The core of `monokl search`: a query in, fully ranked and deduplicated blocks out.
+//! The core of `monokl search`, a query in and fully ranked and deduplicated blocks out, and of `monokl symbols`.
 //!
 //! Nothing here caps, budgets, serializes or prints. Callers get every surviving block with the counts needed to
 //! describe what was left out, and apply their own budget.
@@ -6,6 +6,7 @@
 use std::fs::File;
 use std::io::{self, Read};
 use std::ops::Range;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -15,7 +16,7 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::analysis::registry::AnalyzerRegistry;
-use crate::analysis::{Language, with_parse_threads};
+use crate::analysis::{FileAnalysis, Language, LanguageAnalyzer, with_parse_threads};
 use crate::dedup::dedup_blocks;
 use crate::error::{MonoklError, Result};
 use crate::file_io::FileIoError;
@@ -28,6 +29,10 @@ use crate::text_search::{
 };
 use crate::tokens::tokenize;
 use crate::types::{CodeBlock, Diagnostic, DiagnosticKind, LineHit, RankedBlock};
+
+mod symbols;
+
+pub use symbols::{SymbolsRequest, symbols};
 
 /// The longest query a search accepts, in bytes. A term's compiled form costs hundreds of bytes of memory per byte of
 /// pattern (a 1 MB word took 794 MiB), and an error that quotes a pattern quotes all of it; real queries are a few
@@ -452,24 +457,13 @@ fn retrieve_blocks(
         source_from_bytes(bytes)
     } else {
         // Text search checked the size too, but the file can have grown since, and a caller can hand this any path.
-        if std::fs::metadata(path).is_ok_and(|metadata| metadata.len() > ctx.max_file_bytes) {
-            diagnostics.push(oversize_diagnostic(path, ctx.max_file_bytes));
-            return;
-        }
-        match read(path) {
-            Ok(source) => source,
-            Err(err) => {
-                diagnostics.push(skipped(Some(path), format!("could not read source: {err}")));
-                return;
-            }
+        match read_under_cap(path, ctx.max_file_bytes, read, diagnostics) {
+            Some(source) => source,
+            None => return,
         }
     };
     if lossy {
-        diagnostics.push(Diagnostic {
-            kind: DiagnosticKind::LossyRead,
-            path: Some(path.to_owned()),
-            message: "invalid UTF-8 replaced with U+FFFD".to_owned(),
-        });
+        diagnostics.push(lossy_diagnostic(path));
     }
     let line_starts = hit_line_starts(&text, hits);
     // A file that shrank after it was searched has lines the hits name and the text lacks; they cannot be placed.
@@ -484,19 +478,7 @@ fn retrieve_blocks(
             ),
         });
     }
-    let analysis = match analyzer.analyze(path, text) {
-        Ok(analysis) => analysis,
-        Err(err) => {
-            diagnostics.push(skipped(Some(path), format!("could not analyze: {err}")));
-            return;
-        }
-    };
-    if analysis.had_parse_errors {
-        let message = analysis
-            .degradation
-            .map_or_else(|| "parse errors; blocks may be incomplete".to_owned(), |reason| reason.to_string());
-        diagnostics.push(Diagnostic { kind: DiagnosticKind::Degraded, path: Some(path.to_owned()), message });
-    }
+    let Some(analysis) = analyze_reporting(analyzer, path, text, diagnostics) else { return };
     // Test blocks always take part in deciding which block owns a hit, so a test method inside a regular `impl` or trait
     // does not leak its matches to the holder; they are returned only when asked for. Only references are collected, so
     // no block is copied.
@@ -513,6 +495,50 @@ fn retrieve_blocks(
             if ctx.bm25_terms.is_empty() { DocStats::default() } else { block_stats(&annotated, ctx.bm25_terms) };
         out.push((annotated, stats));
     }
+}
+
+/// Reads `path` with `read` unless it is larger than `max_file_bytes`, which is checked first so an oversize file is never
+/// read. `None`, with the diagnostic that says why, when the file is too large or the read fails.
+fn read_under_cap(
+    path: &Utf8Path,
+    max_file_bytes: u64,
+    read: &dyn Fn(&Utf8Path) -> io::Result<Source>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<Source> {
+    if std::fs::metadata(path).is_ok_and(|metadata| metadata.len() > max_file_bytes) {
+        diagnostics.push(oversize_diagnostic(path, max_file_bytes));
+        return None;
+    }
+    read(path).map_err(|err| diagnostics.push(skipped(Some(path), format!("could not read source: {err}")))).ok()
+}
+
+fn lossy_diagnostic(path: &Utf8Path) -> Diagnostic {
+    Diagnostic {
+        kind: DiagnosticKind::LossyRead,
+        path: Some(path.to_owned()),
+        message: "invalid UTF-8 replaced with U+FFFD".to_owned(),
+    }
+}
+
+/// Analyzes `text` as the source of `path`. A failed analysis is `None` with a `Skipped` diagnostic; an analysis of a
+/// file that did not parse cleanly is returned with a `Degraded` diagnostic naming why.
+fn analyze_reporting(
+    analyzer: &dyn LanguageAnalyzer,
+    path: &Utf8Path,
+    text: String,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<Arc<FileAnalysis>> {
+    let analysis = analyzer
+        .analyze(path, text)
+        .map_err(|err| diagnostics.push(skipped(Some(path), format!("could not analyze: {err}"))))
+        .ok()?;
+    if analysis.had_parse_errors {
+        let message = analysis
+            .degradation
+            .map_or_else(|| "parse errors; blocks may be incomplete".to_owned(), |reason| reason.to_string());
+        diagnostics.push(Diagnostic { kind: DiagnosticKind::Degraded, path: Some(path.to_owned()), message });
+    }
+    Some(analysis)
 }
 
 /// Returns the byte offset in `text` of the start of each hit's line, or `None` for a line `text` does not have, as when

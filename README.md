@@ -10,7 +10,7 @@
   <i>Built for AI coding agents, not humans reading a terminal.</i>
 </p>
 
-> **Status: early.** `monokl search` works today for TypeScript, JavaScript and Rust. Symbol lookup, references, definitions and dependents are designed (see [`docs/spec/`](docs/spec/README.md)) but not built yet.
+> **Status: early.** `monokl search` and `monokl symbols` work today for TypeScript, JavaScript and Rust. References, definitions and dependents are designed (see [`docs/spec/`](docs/spec/README.md)) but not built yet.
 
 ---
 
@@ -93,6 +93,27 @@ truncated[1]{row,field,removed}:
 5. Narrow with `+term`, `-term` or `--language`. Add `--tests` to search test files.
 6. Open the file at `lineStart`-`lineEnd` only for the row you need. `search: []` followed by `totalCount: 0` with exit 0 means nothing matched.
 
+## Listing a file's symbols
+
+`monokl symbols <FILE>...` lists what the files declare, so an agent can see what a file holds without reading it:
+
+```
+$ monokl symbols src/utils/validation.ts src/hooks/useCart.ts
+symbols[5]{file,lineStart,lineEnd,nodeKind,parent,name,symbolSignature}:
+  src/hooks/useCart.ts,5,9,interface,null,CartItem,null
+  src/hooks/useCart.ts,11,25,function,null,useCart,function useCart()
+  src/utils/validation.ts,3,6,interface,null,ValidationResult,null
+  src/utils/validation.ts,8,12,function,null,validatePrice,"function validatePrice(price: number): ValidationResult"
+  src/utils/validation.ts,14,14,typeAlias,null,PriceValidator,null
+```
+
+- **What is listed.** Every block `monokl search` can return for the file that declares a name: functions, classes, interfaces, type aliases, variables, Rust structs, enums, traits, impls, macros and modules, and the members that get a row of their own (see above), with `parent` naming their holder. A re-export, an anonymous default export and a destructuring declaration declare no name and are not listed; `monokl search` still finds them.
+- **Order.** By file path, then by the line a symbol starts on, a holder before its members. A file named twice, under any spelling, is listed once. Paths print relative to where you ran it.
+- **Tests.** Rust items under `#[cfg(test)]` or `#[test]` are listed with `--tests`. A test file you name is listed either way.
+- **Size.** `--max-tokens N` (default 20,000) caps the printed rows. When rows are left out, `totalCount` says how many there are and a `help` line names the next `--offset N`; the last page says `last page`.
+- **Skipped files.** A directory, a file of another language and a file over 4 MiB are not read, and a `help` line names each one. A file with syntax errors is listed with what parsed and reported as degraded.
+- **Errors.** A file that does not exist fails the whole command with `error: not_found` and exit 1, before any file is read. No file at all is a usage error (exit 2).
+
 ## Writing a query
 
 | You write | It means |
@@ -139,8 +160,8 @@ search[2]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevan
 
 ## Errors and exit codes
 
-- **0:** the search ran, even if nothing matched (you get `search: []` and `totalCount: 0`).
-- **1:** the search failed, for example an invalid regular expression or a directory that doesn't exist. The error is printed on stderr in the same compact format, with the cause.
+- **0:** the command ran, even if nothing matched (you get `search: []` and `totalCount: 0`).
+- **1:** the command failed, for example an invalid regular expression, or a directory or file that doesn't exist. The error is printed on stderr in the same compact format, with the cause.
 - **2:** the command line itself was wrong.
 
 ## Language support
