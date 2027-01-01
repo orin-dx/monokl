@@ -30,37 +30,66 @@ const STOP_WORDS: &[&str] = &[
 /// assert_eq!(tokenize("getUserName"), ["user", "name"]);
 /// ```
 pub fn tokenize(input: &str) -> Vec<String> {
-    let chars: Vec<char> = input.chars().collect();
     let mut words = Vec::new();
-    let mut word = String::new();
-    for (idx, &ch) in chars.iter().enumerate() {
-        if !ch.is_ascii_alphanumeric() {
-            push_word(&mut words, &mut word);
-            continue;
-        }
-        let prev = idx.checked_sub(1).and_then(|prev| chars.get(prev)).copied();
-        let next = chars.get(idx + 1).copied();
-        if prev.is_some_and(|prev| starts_word(prev, ch, next)) {
-            push_word(&mut words, &mut word);
-        }
-        word.push(ch.to_ascii_lowercase());
-    }
-    push_word(&mut words, &mut word);
-    words.retain(|word| word.len() >= 2 && !STOP_WORDS.contains(&word.as_str()));
+    tokenize_into(&mut words, input);
     words
 }
 
-/// Returns whether `ch`, preceded by `prev` and followed by `next`, begins a new sub-word.
-fn starts_word(prev: char, ch: char, next: Option<char>) -> bool {
-    (prev.is_ascii_lowercase() && ch.is_ascii_uppercase())
-        || (prev.is_ascii_uppercase() && ch.is_ascii_uppercase() && next.is_some_and(|next| next.is_ascii_lowercase()))
-        || (prev.is_ascii_digit() && ch.is_ascii_alphabetic())
+/// The longest stop word, so a longer word is known not to be one without a lookup.
+const LONGEST_STOP_WORD: usize = 9;
+
+/// Appends the words of `input`, as [`tokenize`] gives them, to `words`, in one pass over its bytes. A word is a range of
+/// ASCII letters and digits, so every byte of a non-ASCII character is a separator, as the character is; each word kept
+/// costs one allocation of its own length and a dropped one costs none.
+pub(crate) fn tokenize_into(words: &mut Vec<String>, input: &str) {
+    let bytes = input.as_bytes();
+    let mut start = None;
+    for (idx, &byte) in bytes.iter().enumerate() {
+        if !byte.is_ascii_alphanumeric() {
+            if let Some(from) = start.take() {
+                push_word(words, &bytes[from..idx]);
+            }
+            continue;
+        }
+        match start {
+            None => start = Some(idx),
+            Some(from) => {
+                let prev = bytes[idx - 1];
+                if starts_word(prev, byte, bytes.get(idx + 1).copied()) {
+                    push_word(words, &bytes[from..idx]);
+                    start = Some(idx);
+                }
+            }
+        }
+    }
+    if let Some(from) = start {
+        push_word(words, &bytes[from..]);
+    }
 }
 
-fn push_word(words: &mut Vec<String>, word: &mut String) {
-    if !word.is_empty() {
-        words.push(std::mem::take(word));
+/// Returns whether `byte`, preceded by `prev` and followed by `next`, begins a new sub-word.
+fn starts_word(prev: u8, byte: u8, next: Option<u8>) -> bool {
+    (prev.is_ascii_lowercase() && byte.is_ascii_uppercase())
+        || (prev.is_ascii_uppercase()
+            && byte.is_ascii_uppercase()
+            && next.is_some_and(|next| next.is_ascii_lowercase()))
+        || (prev.is_ascii_digit() && byte.is_ascii_alphabetic())
+}
+
+/// Pushes `word`, ASCII letters and digits, lowercased, unless it is shorter than 2 bytes or a stop word.
+fn push_word(words: &mut Vec<String>, word: &[u8]) {
+    if word.len() < 2 {
+        return;
     }
+    let mut lower = [0; LONGEST_STOP_WORD];
+    if let Some(lower) = lower.get_mut(..word.len()) {
+        lower.copy_from_slice(word);
+        lower.make_ascii_lowercase();
+        if STOP_WORDS.iter().any(|stop| stop.as_bytes() == lower) {
+            return;
+        }
+    }
+    words.push(word.iter().map(|&byte| char::from(byte.to_ascii_lowercase())).collect());
 }
 
 /// Splits source text on every character other than `[A-Za-z0-9_]` and tokenizes each fragment with [`tokenize`].
@@ -75,11 +104,9 @@ fn push_word(words: &mut Vec<String>, word: &mut String) {
 /// assert_eq!(tokenize_source("fooBar(fooBar)"), ["foo", "bar", "foo", "bar"]);
 /// ```
 pub fn tokenize_source(source: &str) -> Vec<String> {
-    source
-        .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
-        .filter(|fragment| !fragment.is_empty())
-        .flat_map(tokenize)
-        .collect()
+    // `tokenize` ends a word at every character a fragment ends at, and its case transitions look only at letters and
+    // digits, which never cross a fragment's edge, so the whole text gives what its fragments give one by one.
+    tokenize(source)
 }
 
 #[cfg(test)]
