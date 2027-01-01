@@ -82,9 +82,12 @@ fn file_symbols(
     read: &dyn Fn(&Utf8Path) -> std::io::Result<Source>,
 ) -> (Vec<CodeBlock>, Vec<Diagnostic>) {
     let mut diagnostics = Vec::new();
+    // A directory is named as one even when its name ends in a source extension.
+    if path.is_dir() {
+        return (Vec::new(), vec![skipped(Some(path), "is a directory; name the files in it")]);
+    }
     let Some(analyzer) = registry.analyzer_for(path) else {
-        let message = if path.is_dir() { "is a directory; name the files in it" } else { "no analyzer for this file" };
-        return (Vec::new(), vec![skipped(Some(path), message)]);
+        return (Vec::new(), vec![skipped(Some(path), "no analyzer for this file")]);
     };
     let Some(Source { text, lossy }) = read_under_cap(path, MAX_FILE_BYTES, read, &mut diagnostics) else {
         return (Vec::new(), diagnostics);
@@ -202,17 +205,29 @@ mod tests {
     }
 
     #[test]
+    fn a_test_item_before_the_regular_items_is_listed_where_it_starts() {
+        let (_dir, root) = tree(&[("lib.rs", b"#[test]\nfn early() {\n    assert!(true);\n}\n\nfn later() {}\n")]);
+        let s = |text: &str| text.to_owned();
+        assert_eq!(
+            listing(&run(&[root.join("lib.rs")], true)),
+            vec![(s("lib.rs"), 1, "function", None, s("early")), (s("lib.rs"), 6, "function", None, s("later"))]
+        );
+    }
+
+    #[test]
     fn directories_unowned_files_and_broken_files_are_reported_and_the_rest_listed() {
         let (_dir, root) =
             tree(&[("notes.md", b"# notes\n"), ("a.ts", b"export const a = 1;\n"), ("b.ts", b"function b( {\n")]);
         std::fs::create_dir(root.join("src")).unwrap();
-        let files = ["notes.md", "a.ts", "b.ts", "src"].map(|name| root.join(name));
+        std::fs::create_dir(root.join("dir.ts")).unwrap();
+        let files = ["notes.md", "a.ts", "b.ts", "src", "dir.ts"].map(|name| root.join(name));
         let result = run(&files, false);
         assert_eq!(listing(&result), vec![("a.ts".to_owned(), 1, "variable", None, "a".to_owned())]);
         assert_eq!(
             diagnostics(&result),
             vec![
                 (DiagnosticKind::Degraded, "b.ts".to_owned(), "parse errors; blocks may be incomplete".to_owned()),
+                (DiagnosticKind::Skipped, "dir.ts".to_owned(), "is a directory; name the files in it".to_owned()),
                 (DiagnosticKind::Skipped, "notes.md".to_owned(), "no analyzer for this file".to_owned()),
                 (DiagnosticKind::Skipped, "src".to_owned(), "is a directory; name the files in it".to_owned()),
             ]
