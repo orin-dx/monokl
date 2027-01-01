@@ -1545,6 +1545,24 @@ fn extract_of_a_name_or_line_that_names_no_block_fails_with_block_not_found_and_
     }
 }
 
+/// `extract` finds what `symbols` lists: a one-line getter by its line and a two-line method and an associated
+/// constant by name, none of which a search returns as a block of its own.
+#[test]
+fn extract_finds_the_short_members_symbols_lists() {
+    let output = monokl_in(&symbols_fixture(), &["extract", "members.ts:5", "members.ts:has", "members.rs:LIMIT"]);
+    assert_eq!(stderr(&output), "");
+    assert!(output.status.success());
+    assert_eq!(
+        stdout(&output),
+        format!(
+            "extract[3]{EXTRACT_HEADER}\n  \
+             members.rs,6,6,variable,impl Ledger,LIMIT,\"pub const LIMIT: u64 = 100;\"\n  \
+             members.ts,5,5,method,class Cart,size,\"get size(): number {{ return this.items.length; }}\"\n  \
+             members.ts,7,8,method,class Cart,has,\"has(item: string): boolean {{\\n    return this.items.includes(item); }}\"\n"
+        )
+    );
+}
+
 #[test]
 fn extract_of_a_missing_file_fails_with_a_not_found_error() {
     let output = monokl(&["extract", "src/utils/format.ts:formatCurrency", "src/missing.ts:x"]);

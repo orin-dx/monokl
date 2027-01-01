@@ -292,7 +292,7 @@ fn registry() -> AnalyzerRegistry {
     AnalyzerRegistry::new(analyzers)
 }
 
-/// The analyzers `symbols` lists with: they extract every named declaration, not only the blocks a search returns.
+/// The analyzers `symbols` and `extract` use: they extract every named declaration, not only the blocks a search returns.
 fn symbols_registry() -> AnalyzerRegistry {
     let analyzers: Vec<Arc<dyn crate::analysis::LanguageAnalyzer>> = vec![
         #[cfg(feature = "lang-ts")]
@@ -349,7 +349,7 @@ fn run_symbols(args: &SymbolsArgs) -> Result<String, String> {
 }
 
 fn run_extract(args: &ExtractArgs) -> Result<String, String> {
-    let result = extract(&registry(), &args.targets).map_err(|e| error_text(&e))?;
+    let result = extract(&symbols_registry(), &args.targets).map_err(|e| error_text(&e))?;
     let mut blocks = result.blocks;
     let mut diagnostics = result.diagnostics;
     relativize_all(blocks.iter_mut(), &mut diagnostics);
