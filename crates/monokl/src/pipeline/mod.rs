@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use camino::{Utf8Path, Utf8PathBuf};
 use grep_matcher::Matcher;
-use grep_regex::{RegexMatcher, RegexMatcherBuilder};
+use grep_regex::RegexMatcher;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -24,8 +24,8 @@ use crate::query::{Modifier, ParsedTerm, QueryPlan, parse};
 use crate::rank::{rank_blocks, tokenize_block};
 use crate::text_search::{
     BATCH_FILES_PER_THREAD, DEFAULT_MAX_FILES, FileAccess, Incomplete, KeptText, MAX_FILE_BYTES, MAX_LINE_BYTES,
-    RETAINED_SOURCE_BYTES, Retention, TextSearchOptions, TextSearchResult, open_file, search_files_where,
-    search_in_batches_with,
+    RETAINED_SOURCE_BYTES, Retention, TextSearchOptions, TextSearchResult, matcher_builder, open_file,
+    search_files_where, search_in_batches_with,
 };
 use crate::tokens::tokenize;
 use crate::types::{CodeBlock, Diagnostic, DiagnosticKind, LineHit, RankedBlock};
@@ -335,9 +335,9 @@ fn search_reading(
     Ok(SearchResult { ranked, files_total: found.files_total, ceiling_hit: found.ceiling_hit, diagnostics })
 }
 
-/// Compiles one term the way text search does, case-insensitively, so a term can never match differently here.
+/// Compiles one term with the builder text search uses, so a term can never match or fail differently here.
 fn compile(pattern: &str) -> Result<RegexMatcher> {
-    Ok(RegexMatcherBuilder::new().case_insensitive(true).build(pattern)?)
+    Ok(matcher_builder().build(pattern)?)
 }
 
 fn canonicalize(root: &Utf8Path) -> Result<Utf8PathBuf> {
