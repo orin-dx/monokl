@@ -108,7 +108,9 @@ to 0..=100. Core holds the float and never renders it: `SearchResponse::top_scor
 output layer (`output/agent.rs`) computes the percent from that float and the row's own `final_score`, the same
 floats the sort and the relevance cut use, never from printed text. `top_score` is of the whole ranking, so a page
 after `--offset` measures against the first row of the result and its first row is not 100. A top score that is not
-positive has nothing to divide by; every row then ties with the top under the cut, so each shows 100.
+positive has nothing to divide by; every row then ties with the top under the cut, so each shows 100. No row then
+held a ranked word (the query had only stop words or regex terms, or no row's tokens held its words), so the rows are in
+path order, and a `help` line says so and suggests querying identifier names.
 
 It lines up with the cut. A row is kept when `final_score >= min_score * top`, so a kept row shows at least
 `100 * min_score` (one within half a point below the line rounds onto it), and the rows the cut dropped show less,
