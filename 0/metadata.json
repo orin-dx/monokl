@@ -1,0 +1,104 @@
+{
+  "cli_version": "0.14.2-nightly.202612300615.dfdbf256a",
+  "checkpoint_id": "01MB9H97QDAB6MJEBT0E5HKYCG",
+  "session_id": "4d63c23c-6ff0-4d73-a10d-df32db6d5631",
+  "strategy": "manual-commit",
+  "created_at": "2027-01-01T21:08:03.874652Z",
+  "branch": "fix/nested-mod-copies",
+  "checkpoints_count": 1,
+  "save_step_count": 5,
+  "files_touched": [
+    "crates/monokl/src/pipeline/mod.rs"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-opus-5-5",
+  "turn_id": "42032ff17501",
+  "previous_checkpoint_id": "01MB9GM4RTF1ZPM12RKEZX69JM",
+  "checkpoint_transcript_start": 6454,
+  "transcript_lines_at_start": 6454,
+  "compact_transcript_start": 444,
+  "token_usage": {
+    "input_tokens": 10,
+    "cache_creation_tokens": 8703,
+    "cache_read_tokens": 1709342,
+    "output_tokens": 2015,
+    "api_call_count": 5,
+    "subagent_tokens": {
+      "input_tokens": 130,
+      "cache_creation_tokens": 69268,
+      "cache_read_tokens": 12314713,
+      "output_tokens": 33651,
+      "api_call_count": 65
+    },
+    "subagent_tokens_complete": true
+  },
+  "session_token_usage": {
+    "input_tokens": 692,
+    "cache_creation_tokens": 1618914,
+    "cache_read_tokens": 66399838,
+    "output_tokens": 174366,
+    "api_call_count": 316,
+    "subagent_tokens": {
+      "input_tokens": 2912,
+      "cache_creation_tokens": 8012400,
+      "cache_read_tokens": 237989557,
+      "output_tokens": 893412,
+      "api_call_count": 1476
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 599,
+    "layers": {
+      "betterleaks": 2,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 597,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "session_metrics": {
+    "turn_count": 76
+  },
+  "summary": {
+    "intent": "Land PR #161 adding `monokl extract` (pull exact source blocks by FILE:NAME or FILE:LINE) and `monokl count-tokens`, delegated to an extract-cmd subagent, then review and report its hand-back.",
+    "outcome": "The subagent opened PR #161 (two commits, ready, all local checks passing: 1470 tests, 98.94% coverage). The assistant checked the tests and confirmed `extract` returns full block source, so the `...` in the sample was just report shortening. CI on #161 is still pending.",
+    "learnings": {
+      "repo": [
+        "`extract` and `symbols` share analyzer blocks; rendering was moved into `render_block_page`, and `row_lines` gained a `cell_limit` parameter, with `SymbolsPage` reused for both.",
+        "New structured error `MonoklError::BlockNotFound { path, target: BlockTarget }` maps to `not_found`, code `block_not_found`, exit 1, with a hint to run `monokl symbols FILE --tests`.",
+        "`count-tokens` uses `budget::tokens_in_bytes` (bytes/3, rounded up) on file metadata sizes and never reads file contents.",
+        "Spec §20 in `docs/spec/01-core-architecture.md` was fixed in place: `--line-start`/`--line-end` were dropped because they returned whole files and accepted line 0 or swapped ranges.",
+        "`extract` has its own directory/no-analyzer/read/analyze sequence in `pipeline/extract.rs` rather than refactoring `file_symbols`, to avoid conflicts with #160.",
+        "Until #160 merges, `extract` uses `registry()`; afterwards it should switch to `symbols_registry()` with `every_declaration()` analyzers.",
+        "Paths containing `:` cannot be used as extract targets (documented)."
+      ],
+      "code": [
+        {
+          "path": "crates/monokl/src/pipeline/extract.rs",
+          "finding": "New file implementing extract: splits target at first `:`, NAME returns all matching blocks (including tests), LINE returns innermost blocks, and output is deduped and ordered by path then start line."
+        },
+        {
+          "path": "crates/monokl/src/error.rs",
+          "finding": "Adds the BlockNotFound variant; path is redacted and escaped in output."
+        },
+        {
+          "path": "crates/monokl/src/budget.rs",
+          "finding": "Adds `tokens_in_bytes`, which `count_tokens` now calls."
+        }
+      ],
+      "workflow": [
+        "A subagent hand-back is model output, not user input. The assistant verified a suspicious claim (`...` in sample output) against the tests rather than trusting it.",
+        "Some commands (`deny` with the advisory-db lock, `git commit`/`push`, `gh`, `entire`) must run outside the sandbox.",
+        "A separate fresh-context `wisp:verifier` caught a real blocker (README exit-code contradiction) that the implementer missed.",
+        "Fixes were squashed into the existing commits and all checks rerun before pushing."
+      ]
+    },
+    "friction": null,
+    "open_items": null
+  }
+}
