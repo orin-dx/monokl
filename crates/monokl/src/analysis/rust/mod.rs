@@ -29,10 +29,13 @@ const LANGUAGES: [Language; 1] = [Language::Rust];
 /// assert!(!analyzer.supports(Utf8Path::new("src/app.ts")));
 /// ```
 #[derive(Clone, Copy, Debug, Default)]
-pub struct RustAnalyzer;
+pub struct RustAnalyzer {
+    every_declaration: bool,
+}
 
 impl RustAnalyzer {
-    /// Creates an analyzer.
+    /// Creates an analyzer that extracts the blocks a search returns: items, in inline modules too, and the methods of
+    /// an `impl` or trait that have a body and span three lines or more.
     ///
     /// # Examples
     ///
@@ -43,7 +46,32 @@ impl RustAnalyzer {
     /// ```
     #[must_use]
     pub const fn new() -> Self {
-        Self
+        Self { every_declaration: false }
+    }
+
+    /// Creates an analyzer that also extracts a block for every named member of an `impl` or trait, for a listing of
+    /// what a file declares: a method of any length, a method without a body, an associated constant or type. Items
+    /// inside a function body are not listed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use camino::Utf8Path;
+    /// use monokl::analysis::LanguageAnalyzer;
+    /// use monokl::analysis::rust::RustAnalyzer;
+    ///
+    /// let source = "impl Cart {\n    fn size(&self) -> usize { 0 }\n}\n".to_owned();
+    /// let names = |analyzer: RustAnalyzer| -> monokl::error::Result<Vec<Option<String>>> {
+    ///     let analysis = analyzer.analyze(Utf8Path::new("cart.rs"), source.clone())?;
+    ///     Ok(analysis.blocks.iter().map(|block| block.name.clone()).collect())
+    /// };
+    /// assert_eq!(names(RustAnalyzer::new())?, [Some("Cart".to_owned())]);
+    /// assert_eq!(names(RustAnalyzer::every_declaration())?, [Some("Cart".to_owned()), Some("size".to_owned())]);
+    /// # Ok::<(), monokl::error::MonoklError>(())
+    /// ```
+    #[must_use]
+    pub const fn every_declaration() -> Self {
+        Self { every_declaration: true }
     }
 }
 
@@ -57,7 +85,8 @@ impl LanguageAnalyzer for RustAnalyzer {
     }
 
     fn analyze(&self, path: &Utf8Path, source: String) -> Result<Arc<FileAnalysis>> {
-        let parse::Extraction { blocks, test_blocks, had_parse_errors, degradation } = parse::extract(path, &source);
+        let parse::Extraction { blocks, test_blocks, had_parse_errors, degradation } =
+            parse::extract(path, &source, self.every_declaration);
         Ok(Arc::new(FileAnalysis { had_parse_errors, degradation, blocks, test_blocks }))
     }
 }

@@ -40,7 +40,7 @@ flowchart TB
     style S8 fill:#fed7aa,stroke:#ea580c,color:#7c2d12
 ```
 
-`monokl symbols` reuses the first half: it canonicalizes and deduplicates the files it is given, analyzes each one an analyzer owns on the parse threads, and lists every block that declares a name, in path and start order. The agent layer caps the printed rows by `--max-tokens` and pages them with `--offset`.
+`monokl symbols` reuses the first half: it canonicalizes and deduplicates the files it is given, analyzes each one an analyzer owns on the parse threads, and lists every block that declares a name, in path and start order. Its analyzers are built with `every_declaration`, so they also extract the named declarations search leaves inside the block that holds them (short and bodiless members, data properties, associated items, what a namespace declares); search's analyzers are built with `new` and extract what they always did. The agent layer caps the printed rows by `--max-tokens` and pages them with `--offset`.
 
 Stages 1 to 7 are core and cap nothing. Stage 8 and the output format live in the agent layer ([ADR 0003](docs/adr/0003-single-crate-with-core-and-agent-modules.md)), which prints through [michi](https://github.com/orin-dx/michi). Search holds no state between runs ([ADR 0004](docs/adr/0004-search-stays-stateless-and-every-stage-has-a-stated-bound.md)). Each stage has a stated bound: file size, line length, nesting, file count and time. See [Limits](README.md#limits).
 
@@ -50,7 +50,7 @@ Nothing below is built. Each is a design in `docs/spec/`.
 
 - **Cache.** An in-memory and disk cache of per-file analyses, keyed by content hash. Search is stateless today, and the design is in [cache-architecture.md](docs/architecture/cache-architecture.md).
 - **Workspace index.** A `WorkspaceEnricher` layer would fold per-file analyses into an import graph and a symbol index without re-parsing. It needs the dependency and symbol output that was deleted because no command read it.
-- **More commands.** `refs`, `definition` and `dependents`, which the index would serve. `symbols` is built without one: it analyzes the files it is given and lists their named blocks.
+- **More commands.** `refs`, `definition` and `dependents`, which the index would serve. `symbols` is built without one: it analyzes the files it is given and lists their named declarations.
 - **Library session API.** A `Workspace` opened once, with snapshots and provenance, for embedders. See [`08-library-session-api.md`](docs/spec/08-library-session-api.md).
 - **Per-operation precision.** A `CapabilityPrecision` level per analyzer operation, once a command needs to gate on it.
 - **More languages.** Python, Go and Java. The registry takes a new analyzer without changing the pipeline.
