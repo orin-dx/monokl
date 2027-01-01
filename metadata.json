@@ -1,0 +1,36 @@
+{
+  "cli_version": "0.14.2-nightly.202612300615.dfdbf256a",
+  "checkpoint_id": "01MB7DDPASYAEEJ5VVQVESC3Q0",
+  "strategy": "manual-commit",
+  "branch": "fix/unranked-hint",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/adr/0003-single-crate-with-core-and-agent-modules.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "redaction": {
+    "replacements": 373,
+    "layers": {
+      "betterleaks": 2,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 371,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "written_by_commits": [
+    "4a4bd0058e9b22d2e39ecfeb8c9559ad89697e3d"
+  ]
+}
