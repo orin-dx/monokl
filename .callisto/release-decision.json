@@ -3,7 +3,7 @@
   "entries": [
     {
       "package": "cargo/monokl",
-      "targetVersion": "0.8.0",
+      "targetVersion": "0.9.0",
       "reasons": [
         {
           "kind": "changeset"
@@ -12,8 +12,24 @@
     }
   ],
   "consumedChangesets": [
-    ".changeset/lean-columns.md",
-    ".changeset/michi-0-10.md"
+    ".changeset/bounded-ignore-files.md",
+    ".changeset/empty-search-total-count.md",
+    ".changeset/escape-hidden-characters.md",
+    ".changeset/exclusion-checks-matching-files-only.md",
+    ".changeset/faster-ranking-tokenizer.md",
+    ".changeset/hard-stop-after-timeout.md",
+    ".changeset/large-result-sets.md",
+    ".changeset/msrv-1-98.md",
+    ".changeset/nested-arrow-defaults.md",
+    ".changeset/open-only-regular-files.md",
+    ".changeset/parser-upgrade.md",
+    ".changeset/query-length-limit.md",
+    ".changeset/ranking-keeps-counts-not-tokens.md",
+    ".changeset/regex-size-limit.md",
+    ".changeset/search-matching-lines-only.md",
+    ".changeset/skip-test-directories-faster.md",
+    ".changeset/timeout-too-long.md",
+    ".changeset/unranked-path-order-hint.md"
   ],
-  "digest": "a6010605391c75f4dbb802c8031f8bb2185b90e4601dc589c73a0e55f2861bd7"
+  "digest": "761d1290169a228f077fb574288c5fb17a9cd31274c9c4dda13a81905077965c"
 }
