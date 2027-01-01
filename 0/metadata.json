@@ -1,0 +1,120 @@
+{
+  "cli_version": "0.14.2-nightly.202612300615.dfdbf256a",
+  "checkpoint_id": "01MB7DWBCY2P0EHP4QS4448G5V",
+  "session_id": "4d63c23c-6ff0-4d73-a10d-df32db6d5631",
+  "strategy": "manual-commit",
+  "created_at": "2027-01-01T01:30:17.892339Z",
+  "branch": "perf/search-waste",
+  "checkpoints_count": 9,
+  "save_step_count": 5,
+  "files_touched": [
+    "crates/monokl/src/pipeline/mod.rs",
+    "crates/monokl/src/text_search.rs"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-opus-5-5",
+  "turn_id": "5cd45fe9bda9",
+  "previous_checkpoint_id": "01MB7DEMS9M2HKGBXHNCRE31W0",
+  "compact_transcript_start": 0,
+  "token_usage": {
+    "input_tokens": 38,
+    "cache_creation_tokens": 24415,
+    "cache_read_tokens": 2952350,
+    "output_tokens": 4116,
+    "api_call_count": 13,
+    "subagent_tokens": {
+      "input_tokens": 131,
+      "cache_creation_tokens": 225434,
+      "cache_read_tokens": 11262901,
+      "output_tokens": 25557,
+      "api_call_count": 62
+    },
+    "subagent_tokens_complete": true
+  },
+  "session_token_usage": {
+    "input_tokens": 570,
+    "cache_creation_tokens": 761019,
+    "cache_read_tokens": 49767799,
+    "output_tokens": 142973,
+    "api_call_count": 255,
+    "subagent_tokens": {
+      "input_tokens": 1752,
+      "cache_creation_tokens": 6479374,
+      "cache_read_tokens": 144005175,
+      "output_tokens": 517127,
+      "api_call_count": 900
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 393,
+    "layers": {
+      "betterleaks": 2,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 391,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "session_metrics": {
+    "turn_count": 59
+  },
+  "summary": {
+    "intent": "Resume interrupted parallel agent work on the monokl code-search tool (security robustness, output sanitizer, perf, #137 leak investigation), get all open PRs green and conflict-free, then implement a small set of agreed follow-ups without over-engineering.",
+    "outcome": "All interrupted agents were relaunched and opened PRs #138-#147; many merged, conflicts were resolved, and follow-up PRs #152 (big-test timeout fix), #153 (regex size caps), #154 (ignore-file cap and NUL-source count) and #155 (unranked hint, SECURITY.md, ADR 0003) were opened, and an architecture evaluation was published. Release #148 is still blocked on #152, and search-waste is still running.",
+    "learnings": {
+      "repo": [
+        "Every PR appends an entry to the end of the decision log (05-research-and-decisions.md), so each merge makes the next PR conflict there and needs renumbering.",
+        "michi caps a table at 1,000,000 cells (125,000 rows); beyond that it prints toon_validation_failed with no rows, so search output is rendered in chunks of 125,000.",
+        "michi 0.12 keeps DomainError fields private, so errors must be rebuilt via DomainError::new and cause.",
+        "The TypeScript harness repo is mostly CRLF (694 of 701 files), which makes dropping passthru unsafe unless CRLF is normalized in memory.",
+        "Files containing a NUL byte are silently skipped by ratified decision section 18, which conflicts with AGENTS.md's 'nothing skipped without a count' rule.",
+        "macOS cannot create non-UTF-8 file names, so tests for them only fail on Linux CI.",
+        "The regex size_limit and dfa_size_limit are set in one function, text_search::matcher_builder().",
+        "The large-input test a_ranking_longer_than_one_table_holds_still_prints_its_first_page hits the 30 s search timeout on slow runners and under local load, so it now runs with --timeout 0.",
+        "The Entire Gates check fails only while awaiting user approval; findings were clean."
+      ],
+      "code": [
+        {
+          "path": "crates/monokl/src/output/agent.rs",
+          "finding": "Error escaping and #147's cut_long_cause_lines meet in the same function; order is escape, then prefix, then cut long lines. The unranked hint uses a shared is_ranked(top) test."
+        },
+        {
+          "path": "crates/monokl/src/text_search.rs",
+          "finding": "matcher_builder() is the single place where the regex size limits (10 MiB each) are applied for both search and per-term compiles."
+        }
+      ],
+      "workflow": [
+        "Merging main into branches replaces rebasing because force-pushing is forbidden by the user's working-style rule.",
+        "Sandboxed shells cannot do git writes, gh (TLS) or entire commands, so these must be run outside the sandbox.",
+        "Clearing /tmp destroyed agent reports; recovering them from subagent transcripts worked.",
+        "Load average reached 238 from concurrent cargo-mutants runs in other repos, making CI and agent runs slow; the disk was 98% full.",
+        "Agents in locked worktrees leave stale locks after exiting; verify the pid is dead before unlocking and removing.",
+        "Peer and subagent messages are repeated often; verify live PR state with gh rather than relying on agent reports."
+      ]
+    },
+    "friction": [
+      "Interrupted session lost its /tmp reports and briefs, requiring reconstruction from a 60 MB transcript.",
+      "Repeated merge conflicts from the shared decision-log tail and from merges landing in quick succession.",
+      "GitHub Actions degradation and a very slow macOS Intel runner (about 20 min per run) delayed CI.",
+      "The macOS Intel test failed consistently on the big ranking test, blocking release #148.",
+      "The perf agent found an intermittent proptest failure from #140 (a ZWJ surviving in the help line) that may make CI flaky.",
+      "The machine was overloaded, and the user was frustrated by slowness and by conflicts reappearing.",
+      "The session's own worktree was tied to another agent's worktree, so a fix had to be delegated."
+    ],
+    "open_items": [
+      "Merge #152, then refresh or rerun release #148 and run just verify-release 0.9.0.",
+      "Approve and merge #153, #154 and #155 once CI is green; #153 and #154 may conflict.",
+      "search-waste agent is still working on -term survivors and BM25 counts.",
+      "The intermittent proptest failure in escape_tests::no_rendered_search_holds_a_hidden_character (seed cc 832a48ec...) is unfixed and owned by the sanitizer area.",
+      "Deferred items: analyzer conformance suite, moving language constants into per-language rules, gold set, instruction-count benchmarks, outline view and follow-up hints.",
+      "NUL-byte silent drop policy and the #144 watchdog discarding finished rows were left for the owner to decide.",
+      "Merged remote branches and remaining worktrees still need cleanup.",
+      "Publishing the updated architecture evaluation was done; verifying whether the #152 fix lets Callisto refresh #148 automatically is unconfirmed."
+    ]
+  }
+}
