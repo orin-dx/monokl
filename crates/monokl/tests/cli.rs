@@ -1467,3 +1467,55 @@ fn extract_of_a_target_without_a_block_is_a_usage_error() {
         stderr(&output)
     );
 }
+
+#[test]
+fn count_tokens_prints_each_file_as_named_and_the_total_and_reports_a_directory() {
+    let output = monokl(&["count-tokens", "src/utils/format.ts", "src/utils/validation.ts", "src"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let bytes = |file: &str| std::fs::metadata(fixture().join(file)).unwrap().len().div_ceil(3);
+    let (format, validation) = (bytes("src/utils/format.ts"), bytes("src/utils/validation.ts"));
+    assert_eq!((format, validation), (113, 156));
+    assert_eq!(
+        stdout(&output),
+        "tokens[2]{file,tokens}:\n  src/utils/format.ts,113\n  src/utils/validation.ts,156\ntotalTokens: 269\n\
+         help[1]: \"1 file skipped: is a directory; name the files in it: src\"\n"
+    );
+}
+
+#[test]
+fn count_tokens_reports_a_file_that_is_not_regular_instead_of_counting_its_size() {
+    let output = monokl(&["count-tokens", "src/utils/format.ts", "/dev/null"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "tokens[1]{file,tokens}:\n  src/utils/format.ts,113\ntotalTokens: 113\n\
+         help[1]: \"1 file skipped: not a regular file; pipe it to --stdin: /dev/null\"\n"
+    );
+}
+
+#[test]
+fn count_tokens_counts_standard_input_as_a_row_with_no_file() {
+    use std::io::Write as _;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_monokl"))
+        .args(["count-tokens", "--stdin"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"hello world").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(stdout(&output), "tokens[1]{file,tokens}:\n  null,4\ntotalTokens: 4\n");
+}
+
+#[test]
+fn count_tokens_of_a_missing_file_fails_with_a_not_found_error() {
+    let output = monokl(&["count-tokens", "src/utils/format.ts", "src/missing.ts"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(
+        stderr(&output),
+        "error: not_found\nmessage: \"io: failed to read src/missing.ts\"\ncauses[1]: No such file or directory (os error 2)\nexit_code: 1\n"
+    );
+}

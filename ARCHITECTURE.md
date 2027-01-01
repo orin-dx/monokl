@@ -1,6 +1,6 @@
 # Architecture
 
-How `monokl search`, `monokl symbols` and `monokl extract` are built today, then what is planned. Parts marked "planned" are not in the code. For the full designs, see [`docs/spec/`](docs/spec/README.md); for one subsystem, see [`docs/architecture/`](docs/architecture/README.md).
+How `monokl search`, `monokl symbols`, `monokl extract` and `monokl count-tokens` are built today, then what is planned. Parts marked "planned" are not in the code. For the full designs, see [`docs/spec/`](docs/spec/README.md); for one subsystem, see [`docs/architecture/`](docs/architecture/README.md).
 
 ## Analyze once
 
@@ -42,7 +42,7 @@ flowchart TB
 
 `monokl symbols` reuses the first half: it canonicalizes and deduplicates the files it is given, analyzes each one an analyzer owns on the parse threads, and lists every block that declares a name, in path and start order. The agent layer caps the printed rows by `--max-tokens` and pages them with `--offset`.
 
-`monokl extract` does the same for the files its `FILE:NAME` or `FILE:LINE` targets name, one file at a time, and returns the blocks, test code included, that declare the name or are the innermost to hold the line, each with the exact text of its span. A target that names no block of a cleanly parsed file is a `BlockNotFound` error. The agent layer pages whole blocks by `--max-tokens` and never cuts a `code` cell.
+`monokl extract` does the same for the files its `FILE:NAME` or `FILE:LINE` targets name, one file at a time, and returns the blocks, test code included, that declare the name or are the innermost to hold the line, each with the exact text of its span. A target that names no block of a cleanly parsed file is a `BlockNotFound` error. The agent layer pages whole blocks by `--max-tokens` and never cuts a `code` cell. `monokl count-tokens` is agent layer only: it applies the budget's estimate, one token per three bytes, to each file's size or to standard input.
 
 Stages 1 to 7 are core and cap nothing. Stage 8 and the output format live in the agent layer ([ADR 0003](docs/adr/0003-single-crate-with-core-and-agent-modules.md)), which prints through [michi](https://github.com/orin-dx/michi). Search holds no state between runs ([ADR 0004](docs/adr/0004-search-stays-stateless-and-every-stage-has-a-stated-bound.md)). Each stage has a stated bound: file size, line length, nesting, file count and time. See [Limits](README.md#limits).
 

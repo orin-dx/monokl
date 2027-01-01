@@ -10,7 +10,7 @@
   <i>Built for AI coding agents, not humans reading a terminal.</i>
 </p>
 
-> **Status: early.** `monokl search`, `monokl symbols` and `monokl extract` work today for TypeScript, JavaScript and Rust. References, definitions and dependents are designed (see [`docs/spec/`](docs/spec/README.md)) but not built yet.
+> **Status: early.** `monokl search`, `monokl symbols`, `monokl extract` and `monokl count-tokens` work today for TypeScript, JavaScript and Rust. References, definitions and dependents are designed (see [`docs/spec/`](docs/spec/README.md)) but not built yet.
 
 ---
 
@@ -131,6 +131,20 @@ extract[2]{file,lineStart,lineEnd,nodeKind,parent,name,code}:
 - **Size.** `--max-tokens N` (default 20,000) caps the printed rows. A block is never cut: when the next one does not fit, a `help` line names the next `--offset N`, or `--max-tokens N` when a single block is larger than the budget.
 - **Skipped files.** A directory, a file of another language, a file over 4 MiB and a file with syntax errors are reported in a `help` line, as for `monokl symbols`.
 - **Errors.** A name or line that matches no block fails the command with `error: not_found` and exit 1, and a `help` line suggests `monokl symbols FILE --tests` to see what the file declares. A file that does not exist fails the same way. A target with no `:NAME` or `:LINE`, or line 0, is a usage error (exit 2). The target splits at its first `:`.
+
+## Counting tokens
+
+`monokl count-tokens <FILE>...` estimates what reading files would cost, the same way `--max-tokens` counts: one token per three bytes, rounded up. `--stdin` counts standard input instead.
+
+```
+$ monokl count-tokens src/utils/format.ts src/utils/validation.ts
+tokens[2]{file,tokens}:
+  src/utils/format.ts,113
+  src/utils/validation.ts,156
+totalTokens: 269
+```
+
+Files are counted by size and never read, in the order you name them. A directory, or anything else that is not a regular file (a FIFO, `/dev/stdin`, `<(cmd)`), is reported in a `help` line; pipe it to `--stdin` instead. A file that does not exist fails with `error: not_found` and exit 1. Naming files together with `--stdin`, or neither, is a usage error (exit 2).
 
 ## Writing a query
 

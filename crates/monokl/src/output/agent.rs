@@ -483,6 +483,30 @@ pub fn extract_row_texts(blocks: &[CodeBlock]) -> Vec<String> {
     texts
 }
 
+/// Renders `monokl count-tokens`: a TOON table of each file, `null` for standard input, and its estimated tokens, the
+/// total over them, then one line per diagnostic. Escapes are as in [`render_search`].
+pub fn render_token_counts(counts: &[(Option<&Utf8Path>, usize)], diagnostics: &[Diagnostic]) -> String {
+    let mut escaped = 0;
+    let rows: Vec<Vec<Value>> = counts
+        .iter()
+        .map(|(file, tokens)| vec![opt_cell(file.map(Utf8Path::as_str), &mut escaped), Value::from(*tokens)])
+        .collect();
+    let total = counts.iter().fold(0usize, |total, (_, tokens)| total.saturating_add(*tokens));
+    let mut hints: Vec<michi::Hint> = diagnostic_lines(diagnostics)
+        .into_iter()
+        .map(|line| michi::Hint::new(sanitize::escape(&line, &mut escaped).into_owned()))
+        .collect();
+    if escaped > 0 {
+        hints.push(michi::Hint::new(sanitize::note(escaped)));
+    }
+    let total = i64::try_from(total).unwrap_or(i64::MAX);
+    michi::AgentResponse::new("tokens")
+        .section(michi::Section::toon("tokens", vec!["file".to_owned(), "tokens".to_owned()], rows))
+        .section(michi::Section::kv("total", vec![michi::KvItem::new("totalTokens", michi::KvValue::Int(total))]))
+        .hints(hints)
+        .render(michi::OutputFormat::Text)
+}
+
 /// Renders a page of extracted blocks as [`render_symbols`] renders symbols, with each block's whole code in its `code`
 /// cell: michi cuts no cell, because the token budget already chose which whole blocks fit.
 pub fn render_extract(page: &SymbolsPage<'_>) -> String {
@@ -2261,5 +2285,25 @@ mod extract_tests {
     fn max_extract_rows_is_the_most_rows_one_michi_table_of_extract_columns_holds() {
         assert!(MAX_EXTRACT_ROWS * EXTRACT_FIELDS.len() <= michi::toon::MAX_CELLS);
         assert!((MAX_EXTRACT_ROWS + 1) * EXTRACT_FIELDS.len() > michi::toon::MAX_CELLS);
+    }
+
+    #[test]
+    fn token_counts_print_one_row_per_file_and_the_total() {
+        let (a, b) = (Utf8PathBuf::from("a.ts"), Utf8PathBuf::from("b.ts"));
+        let diagnostics = [Diagnostic {
+            kind: DiagnosticKind::Skipped,
+            path: Some(Utf8PathBuf::from("src")),
+            message: "is a directory; name the files in it".to_owned(),
+        }];
+        assert_eq!(
+            render_token_counts(&[(Some(&a), 3), (Some(&b), 40)], &diagnostics),
+            "tokens[2]{file,tokens}:\n  a.ts,3\n  b.ts,40\ntotalTokens: 43\n\
+             help[1]: \"1 file skipped: is a directory; name the files in it: src\""
+        );
+    }
+
+    #[test]
+    fn standard_input_is_a_row_with_no_file() {
+        assert_eq!(render_token_counts(&[(None, 4)], &[]), "tokens[1]{file,tokens}:\n  null,4\ntotalTokens: 4");
     }
 }
