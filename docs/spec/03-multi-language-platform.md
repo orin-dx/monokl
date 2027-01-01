@@ -1126,7 +1126,7 @@ Owns the 8-stage search pipeline plus scope filtering, language filter validatio
 5. Apply git scope: if `ImpactedNeighbors`, fetch `session.standard_index()` and call `git_scope::scope_files_with_index(files, &root, &opts.scope, Some(index.as_ref()))`; otherwise `git_scope::scope_files`. Surface scope diagnostics describing match counts.
 6. Compile term regexes honoring `case_sensitive`; build `scan_patterns` = positive patterns ∪ excluded term patterns.
 7. `text_search::search_files(&files, &scan_patterns, opts.limits.max_candidates, opts.case_sensitive)` gives `Vec<(path, Vec<LineHit>)>`.
-8. Parallel `into_par_iter` over hits: resolve analyzer per file, skip files whose analyzer lacks `capabilities().blocks`, apply boolean exclusion/required-term filtering, call `analyzer.analyze`, annotate blocks with `matched_lines`/`matched_keywords` restricted to lines that pass `git_scope::line_matches_line_scope`, tokenize each block via `rank::tokenize_block`.
+8. Parallel `into_par_iter` over hits: resolve analyzer per file, skip files whose analyzer lacks `capabilities().blocks`, apply boolean exclusion/required-term filtering, call `analyzer.analyze`, annotate blocks with `matched_lines`/`matched_keywords` restricted to lines that pass `git_scope::line_matches_line_scope`, count each block's BM25 statistics via `rank::block_stats`.
 9. Aggregate per-language "block-extraction omitted" counts into a single diagnostic per language.
 10. Build `df` over tokens, rank via `rank::rank_blocks(all_blocks, &bm25_query_terms, &df)`, dedup via `dedup::dedup_blocks`, apply budget via `budget::apply_budget`.
 

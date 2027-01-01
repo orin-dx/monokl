@@ -21,27 +21,48 @@ pub fn round6(x: f64) -> f64 {
     (x * DP).round() / DP
 }
 
+/// What BM25 reads of one document: how many tokens it has and how often each query term occurs among them.
+///
+/// # Examples
+///
+/// ```
+/// use monokl::rank::DocStats;
+///
+/// // The tokens `foo foo bar baz`, counted for the query terms `foo` and `qux`.
+/// let stats = DocStats { doc_len: 4, tf: vec![2, 0] };
+/// assert_eq!(stats.tf[0], 2);
+/// ```
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DocStats {
+    /// How many tokens the document has.
+    pub doc_len: usize,
+    /// How many of the document's tokens equal each query term, in the order of the query terms. A term past the end
+    /// of the list occurs 0 times.
+    pub tf: Vec<usize>,
+}
+
 /// Returns the Okapi BM25 score of one document for `query_terms`, rounded with [`round6`].
 ///
-/// Uses `K1 = 1.5` and `B = 0.5`. `corpus_size` is the number of documents and `df` maps a term to the number of
-/// documents containing it; a term missing from `df` has a document frequency of 0. A query term absent from the
-/// document contributes nothing. Term frequency is exact, case-sensitive token equality, and a term repeated in
-/// `query_terms` counts once per occurrence. Returns 0.0 when either `doc_tokens` or `query_terms` is empty, or when
-/// `avg_doc_len` is not a finite number above zero.
+/// Uses `K1 = 1.5` and `B = 0.5`. `doc` gives the document's length and the frequency of each of `query_terms`, in the
+/// same order. `corpus_size` is the number of documents and `df` maps a term to the number of documents containing it;
+/// a term missing from `df` has a document frequency of 0. A query term absent from the document contributes nothing,
+/// and a term repeated in `query_terms` counts once per occurrence. Returns 0.0 when the document has no tokens,
+/// `query_terms` is empty, or `avg_doc_len` is not a finite number above zero.
 ///
 /// # Examples
 ///
 /// ```
 /// use std::collections::HashMap;
 ///
-/// use monokl::rank::score;
+/// use monokl::rank::{DocStats, score};
 ///
-/// let doc: Vec<String> = ["foo", "foo", "bar", "baz"].map(String::from).into();
+/// // The tokens `foo foo bar baz`.
+/// let doc = DocStats { doc_len: 4, tf: vec![2] };
 /// let df = HashMap::from([("foo".to_string(), 1)]);
 /// assert_eq!(score(&doc, &["foo"], 4.0, 2, &df), 0.99021);
 /// ```
 pub fn score<S: BuildHasher>(
-    doc_tokens: &[String],
+    doc: &DocStats,
     query_terms: &[&str],
     avg_doc_len: f64,
     corpus_size: usize,
@@ -49,14 +70,14 @@ pub fn score<S: BuildHasher>(
 ) -> f64 {
     // A non-positive or non-finite average length has no meaning as a corpus statistic and would turn the length
     // normalization into a sign flip or NaN.
-    if query_terms.is_empty() || doc_tokens.is_empty() || !(avg_doc_len.is_finite() && avg_doc_len > 0.0) {
+    if query_terms.is_empty() || doc.doc_len == 0 || !(avg_doc_len.is_finite() && avg_doc_len > 0.0) {
         return 0.0;
     }
-    let doc_len = as_f64(doc_tokens.len());
+    let doc_len = as_f64(doc.doc_len);
     let n = as_f64(corpus_size);
     let mut total = 0.0;
-    for term in query_terms {
-        let tf = doc_tokens.iter().filter(|token| token == term).count();
+    for (index, term) in query_terms.iter().enumerate() {
+        let tf = doc.tf.get(index).copied().unwrap_or(0);
         if tf == 0 {
             continue;
         }
@@ -85,6 +106,18 @@ mod tests {
 
     fn doc(tokens: &[&str]) -> Vec<String> {
         tokens.iter().map(ToString::to_string).collect()
+    }
+
+    /// [`score`] of the document with these tokens, counted exactly and case-sensitively for `terms`.
+    fn score_tokens(
+        tokens: &[String],
+        terms: &[&str],
+        avg_doc_len: f64,
+        corpus_size: usize,
+        df: &HashMap<String, usize>,
+    ) -> f64 {
+        let tf = terms.iter().map(|term| tokens.iter().filter(|token| token == term).count()).collect();
+        score(&DocStats { doc_len: tokens.len(), tf }, terms, avg_doc_len, corpus_size, df)
     }
 
     fn df(entries: &[(&str, usize)]) -> HashMap<String, usize> {
@@ -118,26 +151,26 @@ mod tests {
         #[case] expected: f64,
     ) {
         let tokens = doc(&["foo", "foo", "bar", "baz"]);
-        assert_eq!(score(&tokens, terms, 4.0, 2, &df(df_entries)), expected);
+        assert_eq!(score_tokens(&tokens, terms, 4.0, 2, &df(df_entries)), expected);
     }
 
     #[test]
     fn score_normalizes_by_document_length() {
         // ln(2.5 / 1.5 + 1) * 2.5 / (1 + 1.5 * (0.5 + 0.5 * 2 / 4))
         let tokens = doc(&["foo", "bar"]);
-        assert_eq!(score(&tokens, &["foo"], 4.0, 3, &df(&[("foo", 1)])), 1.153_917);
+        assert_eq!(score_tokens(&tokens, &["foo"], 4.0, 3, &df(&[("foo", 1)])), 1.153_917);
     }
 
     #[test]
     fn score_is_negative_without_clamping_when_df_exceeds_the_corpus_size() {
         // ln((1 - 3 + 0.5) / (3 + 0.5) + 1) * 2.5 / (1 + 1.5): the IDF is negative and is not clamped.
-        assert_eq!(score(&doc(&["foo"]), &["foo"], 1.0, 1, &df(&[("foo", 3)])), -0.559_616);
+        assert_eq!(score_tokens(&doc(&["foo"]), &["foo"], 1.0, 1, &df(&[("foo", 3)])), -0.559_616);
     }
 
     #[test]
     fn score_sums_terms_and_treats_a_term_missing_from_df_as_zero() {
         let tokens = doc(&["foo", "qux", "bar", "foo", "zip", "zap"]);
-        assert_eq!(score(&tokens, &["foo", "qux"], 3.0, 5, &df(&[("foo", 2)])), 2.94143);
+        assert_eq!(score_tokens(&tokens, &["foo", "qux"], 3.0, 5, &df(&[("foo", 2)])), 2.94143);
     }
 
     #[rstest]
@@ -148,21 +181,21 @@ mod tests {
     #[case::negative_infinite(f64::NEG_INFINITY)]
     fn score_is_zero_when_the_average_document_length_is_not_a_positive_number(#[case] avg_doc_len: f64) {
         let df = df(&[("foo", 1)]);
-        assert_eq!(score(&doc(&["foo"]), &["foo"], avg_doc_len, 1, &df), 0.0);
-        assert_eq!(score(&doc(&["foo", "bar"]), &["foo", "absent"], avg_doc_len, 1, &df), 0.0);
+        assert_eq!(score_tokens(&doc(&["foo"]), &["foo"], avg_doc_len, 1, &df), 0.0);
+        assert_eq!(score_tokens(&doc(&["foo", "bar"]), &["foo", "absent"], avg_doc_len, 1, &df), 0.0);
     }
 
     #[test]
     fn score_is_zero_when_no_query_term_occurs() {
         let tokens = doc(&["foo", "bar"]);
-        assert_eq!(score(&tokens, &["qux"], 2.0, 1, &df(&[("qux", 1)])), 0.0);
+        assert_eq!(score_tokens(&tokens, &["qux"], 2.0, 1, &df(&[("qux", 1)])), 0.0);
     }
 
     #[test]
     fn score_is_zero_for_empty_query_or_empty_document() {
         let df = df(&[("foo", 1)]);
-        assert_eq!(score(&doc(&["foo"]), &[], 1.0, 1, &df), 0.0);
-        assert_eq!(score(&[], &["foo"], 1.0, 1, &df), 0.0);
-        assert_eq!(score(&[], &[], 0.0, 0, &df), 0.0);
+        assert_eq!(score_tokens(&doc(&["foo"]), &[], 1.0, 1, &df), 0.0);
+        assert_eq!(score_tokens(&[], &["foo"], 1.0, 1, &df), 0.0);
+        assert_eq!(score_tokens(&[], &[], 0.0, 0, &df), 0.0);
     }
 }

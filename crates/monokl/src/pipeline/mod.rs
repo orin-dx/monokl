@@ -3,7 +3,6 @@
 //! Nothing here caps, budgets, serializes or prints. Callers get every surviving block with the counts needed to
 //! describe what was left out, and apply their own budget.
 
-use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{self, Read};
 use std::ops::Range;
@@ -21,11 +20,11 @@ use crate::dedup::dedup_blocks;
 use crate::error::{MonoklError, Result};
 use crate::file_io::FileIoError;
 use crate::query::{Modifier, ParsedTerm, QueryPlan, parse};
-use crate::rank::{rank_blocks, tokenize_block};
+use crate::rank::{DocStats, block_stats, rank_blocks};
 use crate::text_search::{
     BATCH_FILES_PER_THREAD, DEFAULT_MAX_FILES, FileAccess, Incomplete, KeptText, MAX_FILE_BYTES, MAX_LINE_BYTES,
-    RETAINED_SOURCE_BYTES, Retention, TextSearchOptions, TextSearchResult, matcher_builder, open_file,
-    search_files_where, search_in_batches_with,
+    RETAINED_SOURCE_BYTES, Retention, TextSearchOptions, TextSearchResult, files_matching, matcher_builder, open_file,
+    search_in_batches_with,
 };
 use crate::tokens::tokenize;
 use crate::types::{CodeBlock, Diagnostic, DiagnosticKind, LineHit, RankedBlock};
@@ -131,7 +130,8 @@ pub fn search(registry: &AnalyzerRegistry, request: &SearchRequest<'_>) -> Resul
 /// finish their first batch, so even a zero timeout returns the best blocks of the first files reached. A search that
 /// stopped early carries one `Warning` diagnostic with no path saying how many of how many files were reached, so a
 /// partial result is never mistaken for a complete one. Partial results are the only output that can differ between
-/// runs: which files are reached depends on speed. A `-term` exclusion applies only to files text search reached.
+/// runs: which files are reached depends on speed. A `-term` exclusion is checked only in the files text search found
+/// matching, and one of them not checked before the deadline is dropped.
 ///
 /// Bounds: text search reads at most [`MAX_FILE_BYTES`] per file, and analysis reads no file larger than that either;
 /// an oversize file is not read and is reported as one grouped `Skipped` diagnostic. A matching file of at most
@@ -157,8 +157,8 @@ struct Survivor<'a> {
     text: Option<Vec<u8>>,
 }
 
-/// A block annotated with its matches, and its tokens.
-type Candidate = (CodeBlock, Vec<String>);
+/// A block annotated with its matches, and its BM25 statistics for the query's terms.
+type Candidate = (CodeBlock, DocStats);
 
 /// How many files each thread analyzes per batch. The deadline is checked between batches, and a batch ends in a wait
 /// for its slowest file.
@@ -246,56 +246,38 @@ fn search_reading(
     let mut diagnostics = text_search_diagnostics(&found);
     let mut partial = found.incomplete.map(|reached| incomplete_diagnostic(timeout, "searching", reached, ""));
 
-    // The ceiling must not apply here: an excluded file past it would wrongly survive.
-    let excluded_files = if found.hits.is_empty() || plan.excluded.is_empty() {
-        BTreeSet::new()
-    } else {
-        let excluded_patterns: Vec<&str> = plan.excluded.iter().map(|&i| plan.terms[i].pattern.as_str()).collect();
-        let excluded = search_files_where(
-            &root,
-            &excluded_patterns,
-            &TextSearchOptions {
-                allow_tests,
-                respect_ignore_files,
-                max_files: usize::MAX,
-                deadline,
-                ..TextSearchOptions::default()
-            },
-            &wanted,
-        )?;
-        // The walk is the same, so only a file unreadable or oversize for the excluded patterns alone is new.
-        for path in &excluded.unreadable {
-            if !found.unreadable.contains(path) {
-                diagnostics.push(unreadable_diagnostic(path));
-            }
-        }
-        for path in &excluded.oversize {
-            if !found.oversize.contains(path) {
-                diagnostics.push(oversize_diagnostic(path, MAX_FILE_BYTES));
-            }
-        }
-        if partial.is_none() {
-            partial = excluded
-                .incomplete
-                .map(|reached| incomplete_diagnostic(timeout, "searching", reached, " for excluded terms"));
-        }
-        excluded.hits.into_keys().collect()
-    };
-
     // A survivor carries the text its file had when text search read it, when the budget had room for it, so the file is
     // not opened again.
     let mut survivors: Vec<Survivor<'_>> = found
         .hits
         .iter()
-        .filter(|(path, _)| !excluded_files.contains(*path))
         .filter(|(_, hits)| plan.required.iter().all(|&i| hits.iter().any(|hit| matches_text(&matchers[i], &hit.text))))
         .map(|(path, hits)| Survivor { path, hits, text: retained.remove(path).map(KeptText::into_bytes) })
         .collect();
+    // Only a file with a positive hit can be excluded, so the excluded terms are matched against the survivors alone,
+    // in the text text search kept when it kept it. A file not reached before the deadline cannot be cleared, so it
+    // is dropped.
+    if !plan.excluded.is_empty() && !survivors.is_empty() {
+        let excluded_patterns: Vec<&str> = plan.excluded.iter().map(|&i| plan.terms[i].pattern.as_str()).collect();
+        let files: Vec<_> = survivors.iter().map(|survivor| (survivor.path, survivor.text.as_deref())).collect();
+        let excluded = files_matching(&files, &excluded_patterns, MAX_FILE_BYTES, deadline, seams.open)?;
+        let reached = excluded.iter().filter(|verdict| verdict.is_some()).count();
+        if reached < survivors.len() && partial.is_none() {
+            let reached = Incomplete { reached: reached as u64, total: survivors.len() as u64 };
+            partial = Some(incomplete_diagnostic(timeout, "searching", reached, " for excluded terms"));
+        }
+        let mut verdicts = excluded.into_iter();
+        survivors.retain(|_| verdicts.next() == Some(Some(false)));
+    }
     // What the survivors did not take is dropped now, not held through analysis.
     drop(retained);
     // Files are analyzed on separate threads a batch at a time, but each result is kept in path order, so the output
     // never depends on which thread finished first. The deadline is checked between batches, never before the first.
-    let ctx = FileContext { registry, language, allow_tests, max_file_bytes: MAX_FILE_BYTES };
+    // The BM25 terms are known before any block is, so each block is counted for them as it is found and no token is
+    // kept.
+    let bm25_terms = bm25_terms(&plan);
+    let bm25_terms: Vec<&str> = bm25_terms.iter().map(String::as_str).collect();
+    let ctx = FileContext { registry, language, allow_tests, max_file_bytes: MAX_FILE_BYTES, bm25_terms: &bm25_terms };
     // Asking rayon for its width starts its pool, which a search with nothing to analyze must not do.
     let batch_size = if survivors.is_empty() { 1 } else { rayon::current_num_threads() * ANALYSIS_FILES_PER_THREAD };
     let mut candidates: Vec<Candidate> = Vec::new();
@@ -327,9 +309,7 @@ fn search_reading(
     });
     diagnostics.extend(partial);
 
-    let bm25_terms = bm25_terms(&plan);
     let df = document_frequencies(&candidates, &bm25_terms);
-    let bm25_terms: Vec<&str> = bm25_terms.iter().map(String::as_str).collect();
     let ranked = dedup_blocks(rank_blocks(candidates, &bm25_terms, &df));
 
     Ok(SearchResult { ranked, files_total: found.files_total, ceiling_hit: found.ceiling_hit, diagnostics })
@@ -444,6 +424,8 @@ struct FileContext<'a> {
     allow_tests: bool,
     /// The largest source file that is read.
     max_file_bytes: u64,
+    /// The query's BM25 terms, which each kept block is counted for.
+    bm25_terms: &'a [&'a str],
 }
 
 /// Whether a file can yield blocks: an analyzer owns it and, when `language` is set, its extension belongs to it. Text
@@ -458,7 +440,7 @@ fn retrieve_blocks(
     ctx: &FileContext<'_>,
     Survivor { path, hits, text }: Survivor<'_>,
     read: &dyn Fn(&Utf8Path) -> io::Result<Source>,
-    out: &mut Vec<(CodeBlock, Vec<String>)>,
+    out: &mut Vec<Candidate>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     let Some(analyzer) = ctx.registry.analyzer_for(path) else { return };
@@ -526,8 +508,10 @@ fn retrieve_blocks(
         }
         let annotated =
             CodeBlock { matched_lines: inside.iter().map(|hit| hit.line_number).collect(), ..(*block).clone() };
-        let tokens = tokenize_block(&annotated);
-        out.push((annotated, tokens));
+        // With no BM25 term every score is 0 whatever the length, so the block is not tokenized at all.
+        let stats =
+            if ctx.bm25_terms.is_empty() { DocStats::default() } else { block_stats(&annotated, ctx.bm25_terms) };
+        out.push((annotated, stats));
     }
 }
 
@@ -699,13 +683,13 @@ fn bm25_terms(plan: &QueryPlan) -> Vec<String> {
         .collect()
 }
 
-/// Counts, for each query term, the blocks whose tokens contain it at least once.
-fn document_frequencies(blocks: &[(CodeBlock, Vec<String>)], terms: &[String]) -> FxHashMap<String, usize> {
+/// Counts, for each query term, the blocks whose tokens contain it at least once. A term in no block is left out.
+fn document_frequencies(blocks: &[Candidate], terms: &[&str]) -> FxHashMap<String, usize> {
     let mut df = FxHashMap::default();
-    for (_, tokens) in blocks {
-        let present: FxHashSet<&str> = tokens.iter().map(String::as_str).collect();
-        for term in terms.iter().filter(|term| present.contains(term.as_str())) {
-            *df.entry(term.clone()).or_insert(0) += 1;
+    for (index, term) in terms.iter().enumerate() {
+        let count = blocks.iter().filter(|(_, stats)| stats.tf.get(index).is_some_and(|&tf| tf > 0)).count();
+        if count > 0 {
+            df.insert((*term).to_owned(), count);
         }
     }
     df
@@ -930,7 +914,7 @@ mod tests {
 
     #[test]
     fn excluded_files_past_the_ceiling_still_exclude() {
-        // With a ceiling of 2 on the excluded pass, `a.ts` and `b.ts` would use it up and `c.ts` would survive.
+        // Were the excluded terms searched under the ceiling of 2, `a.ts` and `b.ts` would use it up and `c.ts` survive.
         let (_dir, root) =
             tree(&[("a.ts", "gamma\n"), ("b.ts", "gamma\n"), ("c.ts", "alpha gamma\n"), ("d.ts", "alpha\n")]);
         let result = search_with_ceiling(&whole_file_registry(), &request(&root, "alpha -gamma"), 2, None).unwrap();
@@ -1148,10 +1132,11 @@ mod tests {
                 matched_lines: Vec::new(),
                 parent: None,
             };
-            let tokens = tokenize_block(&block);
-            (block, tokens)
+            let terms = ["user", "name", "absent"];
+            let stats = block_stats(&block, &terms);
+            (block, stats)
         });
-        let df = document_frequencies(&blocks, &["user".to_owned(), "name".to_owned(), "absent".to_owned()]);
+        let df = document_frequencies(&blocks, &["user", "name", "absent"]);
         let mut df: Vec<_> = df.into_iter().collect();
         df.sort();
         assert_eq!(df, [("name".to_owned(), 1), ("user".to_owned(), 2)]);
@@ -1759,11 +1744,40 @@ class Foo {
         drop(dir);
     }
 
+    /// A block is counted for the BM25 terms as it is found, and not tokenized at all when there are none.
+    #[rstest]
+    #[case::terms(&["alpha", "beta", "absent"], DocStats { doc_len: 3, tf: vec![2, 1, 0] })]
+    #[case::no_terms(&[], DocStats::default())]
+    fn a_kept_block_carries_its_counts_for_the_bm25_terms(#[case] terms: &[&str], #[case] expected: DocStats) {
+        let registry = whole_file_registry();
+        let ctx = FileContext {
+            registry: &registry,
+            language: None,
+            allow_tests: false,
+            max_file_bytes: MAX_FILE_BYTES,
+            bm25_terms: terms,
+        };
+        let hits =
+            [LineHit { line_number: 1, text: "alpha".to_owned(), match_starts: std::iter::once(0..1).collect() }];
+        let (mut out, mut diagnostics) = (Vec::new(), Vec::new());
+        let text = Some(b"alpha beta alpha\n".to_vec());
+        let file = Survivor { path: Utf8Path::new("/r/a.ts"), hits: &hits, text };
+        retrieve_blocks(&ctx, file, &read_source, &mut out, &mut diagnostics);
+        let stats: Vec<&DocStats> = out.iter().map(|(_, stats)| stats).collect();
+        assert_eq!(stats, [&expected]);
+        assert_eq!(summary(&diagnostics), []);
+    }
+
     #[test]
     fn source_read_failure_skips_the_file_with_a_diagnostic() {
         let registry = whole_file_registry();
-        let ctx =
-            FileContext { registry: &registry, language: None, allow_tests: false, max_file_bytes: MAX_FILE_BYTES };
+        let ctx = FileContext {
+            registry: &registry,
+            language: None,
+            allow_tests: false,
+            max_file_bytes: MAX_FILE_BYTES,
+            bm25_terms: &[],
+        };
         let hits =
             [LineHit { line_number: 1, text: "alpha".to_owned(), match_starts: std::iter::once(0..1).collect() }];
         let (mut out, mut diagnostics) = (Vec::new(), Vec::new());
@@ -1780,8 +1794,13 @@ class Foo {
     #[test]
     fn hits_on_lines_the_file_no_longer_has_are_counted_in_a_warning() {
         let registry = whole_file_registry();
-        let ctx =
-            FileContext { registry: &registry, language: None, allow_tests: false, max_file_bytes: MAX_FILE_BYTES };
+        let ctx = FileContext {
+            registry: &registry,
+            language: None,
+            allow_tests: false,
+            max_file_bytes: MAX_FILE_BYTES,
+            bm25_terms: &[],
+        };
         let hit = |line_number| LineHit {
             line_number,
             text: "alpha".to_owned(),
@@ -2016,9 +2035,14 @@ class Foo {
             Self { opened: 0.into(), read: 0.into() }
         }
 
-        /// Runs a search whose text search may keep `retain_bytes` of source text, and returns the result with how many
-        /// files were opened by text search and how many were opened again by analysis.
+        /// Runs a search for `alpha` whose text search may keep `retain_bytes` of source text, and returns the result with
+        /// how many files were opened by text search and how many were opened again by analysis.
         fn search(&self, root: &Utf8Path, retain_bytes: usize) -> (SearchResult, u64, u64) {
+            self.search_for(root, "alpha", retain_bytes)
+        }
+
+        /// [`Opens::search`] for `query`.
+        fn search_for(&self, root: &Utf8Path, query: &str, retain_bytes: usize) -> (SearchResult, u64, u64) {
             use std::sync::atomic::Ordering::Relaxed;
 
             let open = |path: &Utf8Path| {
@@ -2031,9 +2055,68 @@ class Foo {
             };
             let seams = FileSeams { open: &open, read: &read, retain_bytes };
             let result =
-                search_reading(&whole_file_registry(), &request(root, "alpha"), DEFAULT_MAX_FILES, None, &seams)
-                    .unwrap();
+                search_reading(&whole_file_registry(), &request(root, query), DEFAULT_MAX_FILES, None, &seams).unwrap();
             (result, self.opened.load(Relaxed), self.read.load(Relaxed))
+        }
+    }
+
+    /// Thirty files match only `alpha`, ten match `alpha` and the excluded `gamma`, and twenty match only `gamma`.
+    fn excluded_tree() -> (tempfile::TempDir, Utf8PathBuf) {
+        let mut files = numbered_files(30);
+        files.extend((0..10).map(|i| (format!("g{i:03}.ts"), "alpha gamma\n")));
+        files.extend((0..20).map(|i| (format!("h{i:03}.ts"), "gamma\n")));
+        tree_of(&files)
+    }
+
+    /// The excluded terms are matched in the text text search kept for the files with a positive hit, so a query with
+    /// an exclusion opens each file once, as one without does.
+    #[test]
+    fn an_excluded_term_opens_no_file_again() {
+        let (_dir, root) = excluded_tree();
+        let (result, opened, read_again) = Opens::new().search_for(&root, "alpha -gamma", RETAINED_SOURCE_BYTES);
+        assert_eq!(result.ranked.len(), 30);
+        assert_eq!(result.files_total, 40);
+        assert_eq!((opened, read_again), (60, 0));
+    }
+
+    /// With no text kept, the excluded terms open only the forty files with a positive hit again, and analysis reads
+    /// only the thirty that survive them.
+    #[test]
+    fn with_no_text_kept_an_excluded_term_opens_only_the_files_with_a_positive_hit_again() {
+        let (_dir, root) = excluded_tree();
+        let (kept, ..) = Opens::new().search_for(&root, "alpha -gamma", RETAINED_SOURCE_BYTES);
+        let (result, opened, read_again) = Opens::new().search_for(&root, "alpha -gamma", 0);
+        assert_eq!((opened, read_again), (60 + 40, 30));
+        assert_eq!(files(&result, &root), files(&kept, &root));
+        assert_eq!(summary(&result.diagnostics), []);
+    }
+
+    /// A file with no positive hit is never opened a second time: made unreadable once text search has opened it, it
+    /// is not reported.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_with_no_positive_hit_is_not_searched_for_excluded_terms() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (_dir, root) = tree(&[("a.ts", "alpha\n"), ("b.ts", "alpha gamma\n"), ("c.ts", "beta\n")]);
+        let closed = root.join("c.ts");
+        let open = |path: &Utf8Path| {
+            let file = open_file(path);
+            if path == closed {
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000))?;
+            }
+            file
+        };
+        let seams = FileSeams { open: &open, read: &read_source, retain_bytes: RETAINED_SOURCE_BYTES };
+        let result =
+            search_reading(&whole_file_registry(), &request(&root, "alpha -gamma"), DEFAULT_MAX_FILES, None, &seams);
+        let unreadable = std::fs::read(&closed).is_err();
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let result = result.unwrap();
+        assert_eq!(files(&result, &root), ["a.ts"]);
+        // Running as root, permissions cannot make the file unreadable, so a second open would go unseen.
+        if unreadable {
+            assert_eq!(summary(&result.diagnostics), []);
         }
     }
 
@@ -2106,8 +2189,13 @@ class Foo {
         let (_dir, root) = tree(&[("a.ts", "alpha\n")]);
         let path = root.join("a.ts");
         let registry = whole_file_registry();
-        let ctx =
-            |max_file_bytes| FileContext { registry: &registry, language: None, allow_tests: false, max_file_bytes };
+        let ctx = |max_file_bytes| FileContext {
+            registry: &registry,
+            language: None,
+            allow_tests: false,
+            max_file_bytes,
+            bm25_terms: &[],
+        };
         let hits =
             [LineHit { line_number: 1, text: "alpha".to_owned(), match_starts: std::iter::once(0..1).collect() }];
         let never_read = |_: &Utf8Path| -> io::Result<Source> { panic!("an oversize file must not be read") };

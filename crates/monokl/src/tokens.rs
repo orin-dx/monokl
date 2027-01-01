@@ -38,16 +38,29 @@ pub fn tokenize(input: &str) -> Vec<String> {
 /// The longest stop word, so a longer word is known not to be one without a lookup.
 const LONGEST_STOP_WORD: usize = 9;
 
-/// Appends the words of `input`, as [`tokenize`] gives them, to `words`, in one pass over its bytes. A word is a range of
-/// ASCII letters and digits, so every byte of a non-ASCII character is a separator, as the character is; each word kept
-/// costs one allocation of its own length and a dropped one costs none.
+/// Appends the words of `input`, as [`tokenize`] gives them, to `words`. Each word kept costs one allocation of its
+/// own length and a dropped one costs none.
 pub(crate) fn tokenize_into(words: &mut Vec<String>, input: &str) {
+    for_each_word(input, &mut |word| {
+        words.push(word.iter().map(|&byte| char::from(byte.to_ascii_lowercase())).collect());
+    });
+}
+
+/// Calls `visit` with each word of `input` that [`tokenize`] keeps, in order and in its original case, in one pass over
+/// its bytes and with no allocation. A word is a range of ASCII letters and digits, so every byte of a non-ASCII
+/// character is a separator, as the character is.
+pub(crate) fn for_each_word(input: &str, visit: &mut impl FnMut(&[u8])) {
     let bytes = input.as_bytes();
     let mut start = None;
+    let mut emit = |word: &[u8]| {
+        if is_kept(word) {
+            visit(word);
+        }
+    };
     for (idx, &byte) in bytes.iter().enumerate() {
         if !byte.is_ascii_alphanumeric() {
             if let Some(from) = start.take() {
-                push_word(words, &bytes[from..idx]);
+                emit(&bytes[from..idx]);
             }
             continue;
         }
@@ -56,14 +69,14 @@ pub(crate) fn tokenize_into(words: &mut Vec<String>, input: &str) {
             Some(from) => {
                 let prev = bytes[idx - 1];
                 if starts_word(prev, byte, bytes.get(idx + 1).copied()) {
-                    push_word(words, &bytes[from..idx]);
+                    emit(&bytes[from..idx]);
                     start = Some(idx);
                 }
             }
         }
     }
     if let Some(from) = start {
-        push_word(words, &bytes[from..]);
+        emit(&bytes[from..]);
     }
 }
 
@@ -76,20 +89,18 @@ fn starts_word(prev: u8, byte: u8, next: Option<u8>) -> bool {
         || (prev.is_ascii_digit() && byte.is_ascii_alphabetic())
 }
 
-/// Pushes `word`, ASCII letters and digits, lowercased, unless it is shorter than 2 bytes or a stop word.
-fn push_word(words: &mut Vec<String>, word: &[u8]) {
+/// Whether `word`, ASCII letters and digits, is a token: at least 2 bytes and not a stop word.
+fn is_kept(word: &[u8]) -> bool {
     if word.len() < 2 {
-        return;
+        return false;
     }
     let mut lower = [0; LONGEST_STOP_WORD];
     if let Some(lower) = lower.get_mut(..word.len()) {
         lower.copy_from_slice(word);
         lower.make_ascii_lowercase();
-        if STOP_WORDS.iter().any(|stop| stop.as_bytes() == lower) {
-            return;
-        }
+        return !STOP_WORDS.iter().any(|stop| stop.as_bytes() == lower);
     }
-    words.push(word.iter().map(|&byte| char::from(byte.to_ascii_lowercase())).collect());
+    true
 }
 
 /// Splits source text on every character other than `[A-Za-z0-9_]` and tokenizes each fragment with [`tokenize`].

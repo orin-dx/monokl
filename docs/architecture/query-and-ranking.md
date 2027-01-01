@@ -51,7 +51,7 @@ query) returns no results and one `Skipped` diagnostic saying the query has no p
 ## Ranking (`rank/`)
 
 ```rust
-pub fn rank_blocks(blocks: Vec<(CodeBlock, Vec<String>)>, query_terms: &[&str], df: &HashMap<...>)
+pub fn rank_blocks(blocks: Vec<(CodeBlock, DocStats)>, query_terms: &[&str], df: &HashMap<...>)
     -> Vec<RankedBlock>
 ```
 

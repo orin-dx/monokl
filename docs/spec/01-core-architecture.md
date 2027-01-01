@@ -1132,24 +1132,24 @@ pub mod bm25;
 pub mod boost;
 pub mod tokenize_doc;
 
-pub use bm25::{round6, score};
+pub use bm25::{DocStats, round6, score};
 pub use boost::{coverage_boost, node_type_boost};
-pub use tokenize_doc::tokenize_block;
+pub use tokenize_doc::block_stats;
 
 use crate::types::{CodeBlock, RankedBlock};
 
 #[allow(clippy::cast_precision_loss)]
 pub fn rank_blocks<S: std::hash::BuildHasher>(
-    blocks: Vec<(CodeBlock, Vec<String>)>,
+    blocks: Vec<(CodeBlock, DocStats)>,
     query_terms: &[&str],
     df: &std::collections::HashMap<String, usize, S>,
 ) -> Vec<RankedBlock> {
     if blocks.is_empty() { return Vec::new(); }
-    let total_tokens: usize = blocks.iter().map(|(_, toks)| toks.len()).sum();
+    let total_tokens: usize = blocks.iter().map(|(_, stats)| stats.doc_len).sum();
     let avg_doc_len = total_tokens as f64 / blocks.len() as f64;
     let corpus_size = blocks.len();
-    let mut ranked: Vec<RankedBlock> = blocks.into_iter().map(|(block, doc_tokens)| {
-        let bm25 = bm25::score(&doc_tokens, query_terms, avg_doc_len, corpus_size, df);
+    let mut ranked: Vec<RankedBlock> = blocks.into_iter().map(|(block, stats)| {
+        let bm25 = bm25::score(&stats, query_terms, avg_doc_len, corpus_size, df);
         let cov = boost::coverage_boost(&block);
         let ntype = boost::node_type_boost(block.node_kind);
         let final_score = round6(bm25 * ntype + cov);
@@ -1184,21 +1184,24 @@ pub fn round6(x: f64) -> f64 {
     (x * DP).round() / DP
 }
 
+/// A document's token count, and the count of each query term among its tokens, in query-term order.
+pub struct DocStats { pub doc_len: usize, pub tf: Vec<usize> }
+
 #[allow(clippy::cast_precision_loss)]
 pub fn score<S: std::hash::BuildHasher>(
-    doc_tokens: &[String],
+    doc: &DocStats,
     query_terms: &[&str],
     avg_doc_len: f64,
     corpus_size: usize,
     df: &std::collections::HashMap<String, usize, S>,
 ) -> f64 {
-    if query_terms.is_empty() || doc_tokens.is_empty() { return 0.0; }
-    let doc_len = doc_tokens.len() as f64;
+    if query_terms.is_empty() || doc.doc_len == 0 { return 0.0; }
+    let doc_len = doc.doc_len as f64;
     let n = corpus_size as f64;
     let mut total_score = 0.0;
-    for term in query_terms {
+    for (i, term) in query_terms.iter().enumerate() {
         let df_t = df.get(*term).copied().unwrap_or(0) as f64;
-        let tf = doc_tokens.iter().filter(|t| t == term).count() as f64;
+        let tf = doc.tf.get(i).copied().unwrap_or(0) as f64;
         if tf == 0.0 { continue; }
         let idf = ((n - df_t + 0.5) / (df_t + 0.5) + 1.0).ln();
         let norm_factor = K1 * (1.0 - B + B * (doc_len / avg_doc_len));
@@ -1247,14 +1250,22 @@ Exact node_type_boost values: Function=1.5; Class/Method/Constructor=1.4; Interf
 ## rank/tokenize_doc.rs
 
 ```rust
-pub fn tokenize_block(block: &crate::types::CodeBlock) -> Vec<String> {
-    let mut tokens = crate::tokens::tokenize_source(&block.code);
-    if let Some(sig) = &block.symbol_signature {
-        tokens.extend(crate::tokens::tokenize_source(sig));
-    }
-    tokens
+/// Counts the tokens of the code and then the signature for `query_terms` in one pass; no token is stored.
+pub fn block_stats(block: &crate::types::CodeBlock, query_terms: &[&str]) -> DocStats {
+    let mut stats = DocStats { doc_len: 0, tf: vec![0; query_terms.len()] };
+    let mut count = |word: &[u8]| {
+        stats.doc_len += 1;
+        for (tf, term) in stats.tf.iter_mut().zip(query_terms) {
+            if word.eq_ignore_ascii_case(term.as_bytes()) && !term.bytes().any(|b| b.is_ascii_uppercase()) { *tf += 1; }
+        }
+    };
+    crate::tokens::for_each_word(&block.code, &mut count);
+    if let Some(sig) = &block.symbol_signature { crate::tokens::for_each_word(sig, &mut count); }
+    stats
 }
 ```
+
+The pipeline knows the BM25 terms before analysis, so each kept block is counted as it is found and carries only its `DocStats`; with no BM25 term (a regex-only or stop-word query) no block is tokenized.
 
 # Section 9: dedup.rs verbatim
 
@@ -2437,8 +2448,8 @@ pub fn dependents(file: &Utf8Path, root: &Utf8Path) -> Result<DependentsResult> 
 3. Canonicalize `opts.path` (returns `MonoklError::Io(FileIoError::read(...))` or `MonoklError::NonUtf8Path`).
 4. Stage 2+3: `text_search::search_files(&root, &patterns, allow_tests, no_gitignore, max_candidates)?` → `BTreeMap<path, Vec<LineHit>>`.
 5. Build `term_regexes` (one `regex::Regex` per term, case-insensitive, silently dropping regex compile failures).
-6. Stage 4 (boolean eval): excluded terms → second `text_search::search_files` pass to gather `excluded_files: HashSet<Utf8PathBuf>`. Then filter raw_hits: drop files in `excluded_files`; for required terms, verify at least one hit line matches each required term's regex.
-7. Stage 5 (block retrieval): build `TsAnalyzer::from_workspace_opts(&WorkspaceOptions::new(&root))`. For each surviving (path, file_hits): skip if `!analyzer.supports(path)`. Read source (push `Skipped` diagnostic on IO error). Call `analyzer.analyze(path, Box::new(move || Ok(src)))`. If parse error → push `Degraded` diagnostic. For each block: keep only those whose `[line_start, line_end]` contains any matched line; sort hit lines; annotate `matched_lines` and `matched_keywords` (terms whose regex matches any of the block's hit-line texts). Call `rank::tokenize_block(&annotated)` → push `(annotated, tokens)`.
+6. Stage 4 (boolean eval): for required terms, verify at least one hit line matches each required term's regex. Then match the excluded terms against the remaining files only (in the text text search kept, or by reopening the file) and drop every file with a matching line. Only a file with a positive hit can be excluded, so no second walk is needed.
+7. Stage 5 (block retrieval): build `TsAnalyzer::from_workspace_opts(&WorkspaceOptions::new(&root))`. For each surviving (path, file_hits): skip if `!analyzer.supports(path)`. Read source (push `Skipped` diagnostic on IO error). Call `analyzer.analyze(path, Box::new(move || Ok(src)))`. If parse error → push `Degraded` diagnostic. For each block: keep only those whose `[line_start, line_end]` contains any matched line; sort hit lines; annotate `matched_lines` and `matched_keywords` (terms whose regex matches any of the block's hit-line texts). Call `rank::block_stats(&annotated, &bm25_query_terms)` → push `(annotated, stats)`; skip the count when there are no BM25 terms.
 8. Stage 6 (BM25): build `df: FxHashMap<String, usize>` counting unique-per-block term occurrences. Get `bm25_query_terms` (all non-Excluded patterns). Call `rank::rank_blocks(all_blocks, &bm25_query_terms, &df)`.
 9. Stage 7: `dedup::dedup_blocks(ranked)`.
 10. Stage 8: `budget::apply_budget(deduped, &opts.limits, diagnostics)`.
