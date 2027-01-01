@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01Rc8aCtR7HoQU4TKRAPDt8A",
+  "agent_id": "a21365c861ad9990f",
+  "subagent_type": "wisp:verifier",
+  "task_description": "Verify monokl symbols command",
+  "token_usage": {
+    "input_tokens": 76,
+    "cache_creation_tokens": 97361,
+    "cache_read_tokens": 3329453,
+    "output_tokens": 21840,
+    "api_call_count": 38
+  },
+  "started_at": "2026-12-31T23:10:22.546958-08:00",
+  "completed_at": "2026-12-31T23:17:03.810451-08:00"
+}

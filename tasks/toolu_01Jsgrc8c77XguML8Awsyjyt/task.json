@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01Jsgrc8c77XguML8Awsyjyt",
+  "agent_id": "a5e7d20eef77e2580",
+  "task_description": "Build next spec command",
+  "token_usage": {
+    "input_tokens": 170,
+    "cache_creation_tokens": 464989,
+    "cache_read_tokens": 14489083,
+    "output_tokens": 63984,
+    "api_call_count": 83
+  },
+  "started_at": "2026-12-31T22:56:15.520097-08:00",
+  "completed_at": "2026-12-31T23:10:52.081064-08:00"
+}

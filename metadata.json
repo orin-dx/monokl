@@ -1,0 +1,51 @@
+{
+  "cli_version": "0.14.2-nightly.202612300615.dfdbf256a",
+  "checkpoint_id": "01MB9G025DR9CBQEMZBZVQX9D5",
+  "strategy": "manual-commit",
+  "branch": "feat/extract",
+  "checkpoints_count": 6,
+  "files_touched": [
+    "crates/monokl/src/pipeline/mod.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 26,
+    "cache_creation_tokens": 305248,
+    "cache_read_tokens": 3716022,
+    "output_tokens": 8400,
+    "api_call_count": 13,
+    "subagent_tokens": {
+      "input_tokens": 438,
+      "cache_creation_tokens": 790098,
+      "cache_read_tokens": 35007239,
+      "output_tokens": 170313,
+      "api_call_count": 218
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 546,
+    "layers": {
+      "betterleaks": 2,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 544,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "written_by_commits": [
+    "39cc75dc4a716ac842817ef2ef7b68b3589a0bb3"
+  ]
+}
