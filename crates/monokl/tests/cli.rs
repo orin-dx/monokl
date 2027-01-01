@@ -42,6 +42,22 @@ fn search_prints_ranked_blocks_with_relative_paths() {
     assert!(text.lines().skip(1).all(|line| !line.trim_start().starts_with('/')), "paths should be relative: {text}");
 }
 
+/// An excluded term drops every file with a line matching it, `formatCurrency` included, and leaves the rest ranked
+/// as before.
+#[test]
+fn an_excluded_term_drops_its_files_and_keeps_the_output_of_the_rest() {
+    let output = monokl(&["search", "price -currency", "."]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "search[4]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevance}:\n  \
+         src/components/Button.tsx,11,18,function,null,\"function Button({ label, price, onClick, disabled }: ButtonProps)\",\"12: const priceValid = price === undefined || validatePrice(price).valid;\\n+1 more\",100\n  \
+         src/hooks/useCart.ts,11,25,function,null,function useCart(),\"15: const result = validatePrice(item.price);\",61\n  \
+         src/hooks/useCart.ts,5,9,interface,null,null,\"8: price: number;\",55\n  \
+         src/components/Button.tsx,4,9,interface,null,null,\"6: price?: number;\",53\n"
+    );
+}
+
 #[test]
 fn a_row_shows_the_matching_lines_inside_its_block_and_nothing_else() {
     let output = monokl(&["search", "format price", "src/", "--max-results", "3", "--snippet-lines", "3"]);

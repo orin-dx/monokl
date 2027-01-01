@@ -318,10 +318,7 @@ pub(crate) fn search_in_batches_with(
     let Some(matchers) = matchers else {
         return Ok((result, retained));
     };
-    // BOM sniffing is off so a UTF-16 file's NUL bytes mark it binary and a UTF-8 BOM stays in the first line's text
-    // instead of being decoded away.
-    let mut searcher_builder = SearcherBuilder::new();
-    searcher_builder.binary_detection(BinaryDetection::quit(b'\x00')).bom_sniffing(false);
+    let searcher_builder = searcher_builder();
     // The `ignore` crate's own parent support reads every ancestor up to `/`, so the walk covers the root and the
     // repository's parent files are applied by `ParentIgnores`. Global and `.git/info/exclude` rules stay off so the
     // same checkout gives the same result on every machine.
@@ -593,6 +590,76 @@ fn collect_walk_error(err: &ignore::Error, items: &mut Vec<WalkItem>) {
         | ignore::Error::UnrecognizedFileType(_)
         | ignore::Error::InvalidDefinition => items.push(WalkItem::WalkError(WalkError::WithoutPath)),
     }
+}
+
+/// How every file is searched. BOM sniffing is off so a UTF-16 file's NUL bytes mark it binary and a UTF-8 BOM stays in
+/// the first line's text instead of being decoded away.
+fn searcher_builder() -> SearcherBuilder {
+    let mut builder = SearcherBuilder::new();
+    builder.binary_detection(BinaryDetection::quit(b'\x00')).bom_sniffing(false);
+    builder
+}
+
+/// Which of `files` have a line matching one of `patterns`, each line judged as [`search_files`] judges it: one entry
+/// per file, in order, `None` for a file not started before `deadline`. A file is searched in the bytes given with it,
+/// which must be the text text search kept, or else opened with `open`. The first batch is always searched.
+///
+/// These are files text search has already read, so one that cannot be read now, or is now binary or over
+/// `max_file_bytes`, changed since: it matches nothing and is not reported, and analysis, which reads it again, reports
+/// what it finds.
+///
+/// # Errors
+///
+/// [`MonoklError::RegexBuild`] if any pattern does not compile.
+pub(crate) fn files_matching(
+    files: &[(&Utf8Path, Option<&[u8]>)],
+    patterns: &[&str],
+    max_file_bytes: u64,
+    deadline: Option<Instant>,
+    open: &(dyn Fn(&Utf8Path) -> io::Result<File> + Sync),
+) -> Result<Vec<Option<bool>>> {
+    let Some(matchers) = compile(patterns)? else { return Ok(vec![Some(false); files.len()]) };
+    let builder = searcher_builder();
+    let batch_size = if files.is_empty() { 1 } else { rayon::current_num_threads() * BATCH_FILES_PER_THREAD };
+    let mut matched = Vec::with_capacity(files.len());
+    for (index, batch) in files.chunks(batch_size).enumerate() {
+        let deadline = if index == 0 { None } else { deadline };
+        matched.par_extend(batch.par_iter().map_init(
+            || Searchers::new(&builder),
+            |searchers, &(path, text)| {
+                if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                    return None;
+                }
+                Some(has_matching_line(searchers, &matchers, path, text, max_file_bytes, open))
+            },
+        ));
+    }
+    Ok(matched)
+}
+
+/// Whether one file of [`files_matching`] has a matching line: searched in `text` as [`search_in_memory`] searches, or
+/// streamed from the opened file as [`search_file`] streams it.
+fn has_matching_line(
+    searchers: &mut Searchers,
+    matchers: &Matchers,
+    path: &Utf8Path,
+    text: Option<&[u8]>,
+    max_file_bytes: u64,
+    open: &(dyn Fn(&Utf8Path) -> io::Result<File> + Sync),
+) -> bool {
+    let mut sink = LineCollector::new(matchers, MAX_LINE_BYTES);
+    let searched = if let Some(text) = text {
+        let haystack = if text.contains(&b'\r') { Cow::Owned(crlf_to_lf(text)) } else { Cow::Borrowed(text) };
+        sink.crlf_terminators = false;
+        searchers.matches_only.search_slice(&matchers.all, &haystack, &mut sink)
+    } else {
+        let Ok(file) = open(path) else { return false };
+        if !file.metadata().is_ok_and(|metadata| metadata.len() <= max_file_bytes) {
+            return false;
+        }
+        searchers.every_line.search_file(&matchers.all, &file, &mut sink)
+    };
+    searched.is_ok() && !sink.binary && !sink.hits.is_empty()
 }
 
 /// What the walk produced, in the order it produced it.

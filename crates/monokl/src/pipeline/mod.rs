@@ -3,7 +3,6 @@
 //! Nothing here caps, budgets, serializes or prints. Callers get every surviving block with the counts needed to
 //! describe what was left out, and apply their own budget.
 
-use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{self, Read};
 use std::ops::Range;
@@ -24,7 +23,7 @@ use crate::query::{Modifier, ParsedTerm, QueryPlan, parse};
 use crate::rank::{rank_blocks, tokenize_block};
 use crate::text_search::{
     BATCH_FILES_PER_THREAD, DEFAULT_MAX_FILES, FileAccess, Incomplete, KeptText, MAX_FILE_BYTES, MAX_LINE_BYTES,
-    RETAINED_SOURCE_BYTES, Retention, TextSearchOptions, TextSearchResult, open_file, search_files_where,
+    RETAINED_SOURCE_BYTES, Retention, TextSearchOptions, TextSearchResult, files_matching, open_file,
     search_in_batches_with,
 };
 use crate::tokens::tokenize;
@@ -131,7 +130,8 @@ pub fn search(registry: &AnalyzerRegistry, request: &SearchRequest<'_>) -> Resul
 /// finish their first batch, so even a zero timeout returns the best blocks of the first files reached. A search that
 /// stopped early carries one `Warning` diagnostic with no path saying how many of how many files were reached, so a
 /// partial result is never mistaken for a complete one. Partial results are the only output that can differ between
-/// runs: which files are reached depends on speed. A `-term` exclusion applies only to files text search reached.
+/// runs: which files are reached depends on speed. A `-term` exclusion is checked only in the files text search found
+/// matching, and one of them not checked before the deadline is dropped.
 ///
 /// Bounds: text search reads at most [`MAX_FILE_BYTES`] per file, and analysis reads no file larger than that either;
 /// an oversize file is not read and is reported as one grouped `Skipped` diagnostic. A matching file of at most
@@ -246,51 +246,29 @@ fn search_reading(
     let mut diagnostics = text_search_diagnostics(&found);
     let mut partial = found.incomplete.map(|reached| incomplete_diagnostic(timeout, "searching", reached, ""));
 
-    // The ceiling must not apply here: an excluded file past it would wrongly survive.
-    let excluded_files = if found.hits.is_empty() || plan.excluded.is_empty() {
-        BTreeSet::new()
-    } else {
-        let excluded_patterns: Vec<&str> = plan.excluded.iter().map(|&i| plan.terms[i].pattern.as_str()).collect();
-        let excluded = search_files_where(
-            &root,
-            &excluded_patterns,
-            &TextSearchOptions {
-                allow_tests,
-                respect_ignore_files,
-                max_files: usize::MAX,
-                deadline,
-                ..TextSearchOptions::default()
-            },
-            &wanted,
-        )?;
-        // The walk is the same, so only a file unreadable or oversize for the excluded patterns alone is new.
-        for path in &excluded.unreadable {
-            if !found.unreadable.contains(path) {
-                diagnostics.push(unreadable_diagnostic(path));
-            }
-        }
-        for path in &excluded.oversize {
-            if !found.oversize.contains(path) {
-                diagnostics.push(oversize_diagnostic(path, MAX_FILE_BYTES));
-            }
-        }
-        if partial.is_none() {
-            partial = excluded
-                .incomplete
-                .map(|reached| incomplete_diagnostic(timeout, "searching", reached, " for excluded terms"));
-        }
-        excluded.hits.into_keys().collect()
-    };
-
     // A survivor carries the text its file had when text search read it, when the budget had room for it, so the file is
     // not opened again.
     let mut survivors: Vec<Survivor<'_>> = found
         .hits
         .iter()
-        .filter(|(path, _)| !excluded_files.contains(*path))
         .filter(|(_, hits)| plan.required.iter().all(|&i| hits.iter().any(|hit| matches_text(&matchers[i], &hit.text))))
         .map(|(path, hits)| Survivor { path, hits, text: retained.remove(path).map(KeptText::into_bytes) })
         .collect();
+    // Only a file with a positive hit can be excluded, so the excluded terms are matched against the survivors alone,
+    // in the text text search kept when it kept it. A file not reached before the deadline cannot be cleared, so it
+    // is dropped.
+    if !plan.excluded.is_empty() && !survivors.is_empty() {
+        let excluded_patterns: Vec<&str> = plan.excluded.iter().map(|&i| plan.terms[i].pattern.as_str()).collect();
+        let files: Vec<_> = survivors.iter().map(|survivor| (survivor.path, survivor.text.as_deref())).collect();
+        let excluded = files_matching(&files, &excluded_patterns, MAX_FILE_BYTES, deadline, seams.open)?;
+        let reached = excluded.iter().filter(|verdict| verdict.is_some()).count();
+        if reached < survivors.len() && partial.is_none() {
+            let reached = Incomplete { reached: reached as u64, total: survivors.len() as u64 };
+            partial = Some(incomplete_diagnostic(timeout, "searching", reached, " for excluded terms"));
+        }
+        let mut verdicts = excluded.into_iter();
+        survivors.retain(|_| verdicts.next() == Some(Some(false)));
+    }
     // What the survivors did not take is dropped now, not held through analysis.
     drop(retained);
     // Files are analyzed on separate threads a batch at a time, but each result is kept in path order, so the output
@@ -925,7 +903,7 @@ mod tests {
 
     #[test]
     fn excluded_files_past_the_ceiling_still_exclude() {
-        // With a ceiling of 2 on the excluded pass, `a.ts` and `b.ts` would use it up and `c.ts` would survive.
+        // Were the excluded terms searched under the ceiling of 2, `a.ts` and `b.ts` would use it up and `c.ts` survive.
         let (_dir, root) =
             tree(&[("a.ts", "gamma\n"), ("b.ts", "gamma\n"), ("c.ts", "alpha gamma\n"), ("d.ts", "alpha\n")]);
         let result = search_with_ceiling(&whole_file_registry(), &request(&root, "alpha -gamma"), 2, None).unwrap();
@@ -2004,9 +1982,14 @@ class Foo {
             Self { opened: 0.into(), read: 0.into() }
         }
 
-        /// Runs a search whose text search may keep `retain_bytes` of source text, and returns the result with how many
-        /// files were opened by text search and how many were opened again by analysis.
+        /// Runs a search for `alpha` whose text search may keep `retain_bytes` of source text, and returns the result with
+        /// how many files were opened by text search and how many were opened again by analysis.
         fn search(&self, root: &Utf8Path, retain_bytes: usize) -> (SearchResult, u64, u64) {
+            self.search_for(root, "alpha", retain_bytes)
+        }
+
+        /// [`Opens::search`] for `query`.
+        fn search_for(&self, root: &Utf8Path, query: &str, retain_bytes: usize) -> (SearchResult, u64, u64) {
             use std::sync::atomic::Ordering::Relaxed;
 
             let open = |path: &Utf8Path| {
@@ -2019,9 +2002,68 @@ class Foo {
             };
             let seams = FileSeams { open: &open, read: &read, retain_bytes };
             let result =
-                search_reading(&whole_file_registry(), &request(root, "alpha"), DEFAULT_MAX_FILES, None, &seams)
-                    .unwrap();
+                search_reading(&whole_file_registry(), &request(root, query), DEFAULT_MAX_FILES, None, &seams).unwrap();
             (result, self.opened.load(Relaxed), self.read.load(Relaxed))
+        }
+    }
+
+    /// Thirty files match only `alpha`, ten match `alpha` and the excluded `gamma`, and twenty match only `gamma`.
+    fn excluded_tree() -> (tempfile::TempDir, Utf8PathBuf) {
+        let mut files = numbered_files(30);
+        files.extend((0..10).map(|i| (format!("g{i:03}.ts"), "alpha gamma\n")));
+        files.extend((0..20).map(|i| (format!("h{i:03}.ts"), "gamma\n")));
+        tree_of(&files)
+    }
+
+    /// The excluded terms are matched in the text text search kept for the files with a positive hit, so a query with
+    /// an exclusion opens each file once, as one without does.
+    #[test]
+    fn an_excluded_term_opens_no_file_again() {
+        let (_dir, root) = excluded_tree();
+        let (result, opened, read_again) = Opens::new().search_for(&root, "alpha -gamma", RETAINED_SOURCE_BYTES);
+        assert_eq!(result.ranked.len(), 30);
+        assert_eq!(result.files_total, 40);
+        assert_eq!((opened, read_again), (60, 0));
+    }
+
+    /// With no text kept, the excluded terms open only the forty files with a positive hit again, and analysis reads
+    /// only the thirty that survive them.
+    #[test]
+    fn with_no_text_kept_an_excluded_term_opens_only_the_files_with_a_positive_hit_again() {
+        let (_dir, root) = excluded_tree();
+        let (kept, ..) = Opens::new().search_for(&root, "alpha -gamma", RETAINED_SOURCE_BYTES);
+        let (result, opened, read_again) = Opens::new().search_for(&root, "alpha -gamma", 0);
+        assert_eq!((opened, read_again), (60 + 40, 30));
+        assert_eq!(files(&result, &root), files(&kept, &root));
+        assert_eq!(summary(&result.diagnostics), []);
+    }
+
+    /// A file with no positive hit is never opened a second time: made unreadable once text search has opened it, it
+    /// is not reported.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_with_no_positive_hit_is_not_searched_for_excluded_terms() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (_dir, root) = tree(&[("a.ts", "alpha\n"), ("b.ts", "alpha gamma\n"), ("c.ts", "beta\n")]);
+        let closed = root.join("c.ts");
+        let open = |path: &Utf8Path| {
+            let file = open_file(path);
+            if path == closed {
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000))?;
+            }
+            file
+        };
+        let seams = FileSeams { open: &open, read: &read_source, retain_bytes: RETAINED_SOURCE_BYTES };
+        let result =
+            search_reading(&whole_file_registry(), &request(&root, "alpha -gamma"), DEFAULT_MAX_FILES, None, &seams);
+        let unreadable = std::fs::read(&closed).is_err();
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let result = result.unwrap();
+        assert_eq!(files(&result, &root), ["a.ts"]);
+        // Running as root, permissions cannot make the file unreadable, so a second open would go unseen.
+        if unreadable {
+            assert_eq!(summary(&result.diagnostics), []);
         }
     }
 
