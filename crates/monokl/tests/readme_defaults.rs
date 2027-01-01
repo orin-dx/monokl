@@ -37,7 +37,8 @@ fn readme_options_table_matches_budget_default() {
 #[test]
 fn readme_options_table_matches_the_relevance_cut_and_snippet_defaults() {
     let readme = readme();
-    assert_eq!(default_cell(&readme, "--min-score").parse::<f64>().expect("a fraction"), Budget::default().min_score);
+    let min_score = default_cell(&readme, "--min-score").parse::<f64>().expect("a fraction");
+    assert_eq!(min_score.to_bits(), Budget::default().min_score.to_bits());
     assert_eq!(
         default_cell(&readme, "--snippet-lines").parse::<usize>().expect("a line count"),
         monokl::output::agent::DEFAULT_SNIPPET_LINES
