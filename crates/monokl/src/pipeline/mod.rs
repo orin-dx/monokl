@@ -174,7 +174,8 @@ fn search_with_ceiling(
     search_reading(registry, request, max_files, timeout, &FileSeams::default())
 }
 
-/// How a search gets at files, as parameters so tests can count the opens and reads and shrink the budget.
+/// How a search gets at files, as parameters so tests can count the opens and reads, shrink the budget and size the text
+/// search batches.
 struct FileSeams<'a> {
     /// Opens a file for text search.
     open: &'a (dyn Fn(&Utf8Path) -> io::Result<File> + Sync),
@@ -182,11 +183,13 @@ struct FileSeams<'a> {
     read: &'a (dyn Fn(&Utf8Path) -> io::Result<Source> + Sync),
     /// How many bytes of source text text search may keep for analysis.
     retain_bytes: usize,
+    /// How many walked files text search takes per batch; `None` for the rayon width times [`BATCH_FILES_PER_THREAD`].
+    search_batch: Option<usize>,
 }
 
 impl Default for FileSeams<'_> {
     fn default() -> Self {
-        Self { open: &open_file, read: &read_source, retain_bytes: RETAINED_SOURCE_BYTES }
+        Self { open: &open_file, read: &read_source, retain_bytes: RETAINED_SOURCE_BYTES, search_batch: None }
     }
 }
 
@@ -240,7 +243,7 @@ fn search_reading(
         &patterns,
         &TextSearchOptions { allow_tests, respect_ignore_files, max_files, deadline, ..TextSearchOptions::default() },
         &wanted,
-        || rayon::current_num_threads() * BATCH_FILES_PER_THREAD,
+        || seams.search_batch.unwrap_or_else(|| rayon::current_num_threads() * BATCH_FILES_PER_THREAD),
         &access,
     )?;
     let mut diagnostics = text_search_diagnostics(&found);
@@ -1731,7 +1734,8 @@ class Foo {
                 }
                 open_file(path)
             };
-            let seams = FileSeams { open: &open, read: &read_source, retain_bytes: RETAINED_SOURCE_BYTES };
+            let seams =
+                FileSeams { open: &open, read: &read_source, retain_bytes: RETAINED_SOURCE_BYTES, search_batch: None };
             let request = request(&searched, "alpha");
             sent.send(search_reading(&whole_file_registry(), &request, DEFAULT_MAX_FILES, None, &seams)).unwrap();
         });
@@ -2053,7 +2057,7 @@ class Foo {
                 self.read.fetch_add(1, Relaxed);
                 read_source(path)
             };
-            let seams = FileSeams { open: &open, read: &read, retain_bytes };
+            let seams = FileSeams { open: &open, read: &read, retain_bytes, search_batch: None };
             let result =
                 search_reading(&whole_file_registry(), &request(root, query), DEFAULT_MAX_FILES, None, &seams).unwrap();
             (result, self.opened.load(Relaxed), self.read.load(Relaxed))
@@ -2107,7 +2111,8 @@ class Foo {
             }
             file
         };
-        let seams = FileSeams { open: &open, read: &read_source, retain_bytes: RETAINED_SOURCE_BYTES };
+        let seams =
+            FileSeams { open: &open, read: &read_source, retain_bytes: RETAINED_SOURCE_BYTES, search_batch: None };
         let result =
             search_reading(&whole_file_registry(), &request(&root, "alpha -gamma"), DEFAULT_MAX_FILES, None, &seams);
         let unreadable = std::fs::read(&closed).is_err();
@@ -2286,6 +2291,38 @@ class Foo {
         assert_eq!(result.ranked.len(), analyzed);
         let message = format!("partial result: 0 s timeout expired after analyzing {analyzed} of {total} files");
         assert_eq!(summary(&result.diagnostics), [(DiagnosticKind::Warning, None, message.as_str())]);
+    }
+
+    /// Text search runs as one batch, so it finishes despite the expired timeout; the excluded terms are then checked
+    /// in the first batch of matching files only. The files after it are dropped, though none holds `gamma`, and the
+    /// warning counts them.
+    #[test]
+    fn an_expired_timeout_drops_the_files_not_checked_for_excluded_terms_and_says_so() {
+        let checked = 2 * BATCH_FILES_PER_THREAD;
+        let mut tree: Vec<(String, &str)> = (0..3).map(|i| (format!("f{i:03}.ts"), "alpha\n")).collect();
+        tree.extend((0..checked - 3).map(|i| (format!("g{i:03}.ts"), "alpha gamma\n")));
+        tree.extend((0..4).map(|i| (format!("h{i:03}.ts"), "alpha\n")));
+        let total = checked + 4;
+        let (_dir, root) = tree_of(&tree);
+        let seams = FileSeams { search_batch: Some(usize::MAX), ..FileSeams::default() };
+        let (timed, untimed) = on_two_threads(|| {
+            let search = |timeout| {
+                let request = request(&root, "alpha -gamma");
+                search_reading(&whole_file_registry(), &request, DEFAULT_MAX_FILES, timeout, &seams).unwrap()
+            };
+            (search(Some(Duration::ZERO)), search(None))
+        });
+        assert_eq!(files(&timed, &root), ["f000.ts", "f001.ts", "f002.ts"]);
+        assert_eq!(timed.files_total, total as u64);
+        let message = format!(
+            "partial result: 0 s timeout expired after searching {checked} of {total} files for excluded terms"
+        );
+        assert_eq!(summary(&timed.diagnostics), [(DiagnosticKind::Warning, None, message.as_str())]);
+        assert_eq!(
+            files(&untimed, &root),
+            ["f000.ts", "f001.ts", "f002.ts", "h000.ts", "h001.ts", "h002.ts", "h003.ts"]
+        );
+        assert_eq!(summary(&untimed.diagnostics), []);
     }
 
     #[test]
