@@ -1,4 +1,4 @@
-//! The agent-layer search budget: cuts a fully ranked, uncapped result down to what one response may carry.
+//! The agent-layer budget: cuts a fully ranked, uncapped result down to what one response may carry.
 //!
 //! Core returns every ranked block and holds no caps; this module is the first thing a caller does with that result.
 //! Three rules cut it, in this order, and an offset picks the page they apply to:
@@ -67,6 +67,34 @@ pub fn count_tokens(text: &str) -> usize {
     text.len().div_ceil(3)
 }
 
+/// How many leading rows of `row_texts`, the printed text of each row in order, fit in one page of at most `max_rows`
+/// rows and `max_tokens` estimated tokens (see [`count_tokens`]). The cut falls at the first row that would break either
+/// cap, so a row larger than the whole token budget ends the page there, and rows are never split or reordered.
+///
+/// # Examples
+///
+/// ```
+/// use monokl::budget::page_len;
+///
+/// let rows = ["abc".to_owned(), "defghi".to_owned(), "j".to_owned()];
+/// assert_eq!(page_len(&rows, 10, 3), 2);
+/// assert_eq!(page_len(&rows, 1, 100), 1);
+/// assert_eq!(page_len(&rows, 10, 0), 0);
+/// ```
+pub fn page_len(row_texts: &[String], max_rows: usize, max_tokens: usize) -> usize {
+    let mut total_tokens = 0usize;
+    row_texts
+        .iter()
+        .take(max_rows)
+        .take_while(|text| {
+            total_tokens.checked_add(count_tokens(text)).filter(|t| *t <= max_tokens).is_some_and(|next| {
+                total_tokens = next;
+                true
+            })
+        })
+        .count()
+}
+
 /// How many leading rows of `ranked` the relevance cut keeps: those scoring at least `min_score` times the top row's
 /// score, and never fewer than [`MIN_ROWS`] (or all rows, when there are fewer). `ranked` is in rank order, so the
 /// scores fall and the kept rows are a prefix. A top score of 0 makes every row relevant.
@@ -106,8 +134,6 @@ pub fn apply_budget(
     row_texts: &[String],
     diagnostics: Vec<Diagnostic>,
 ) -> SearchResponse {
-    let mut kept = Vec::new();
-    let mut total_tokens = 0usize;
     let mut diagnostics = diagnostics;
     // A row with no printed text cannot be measured against the token cap, so it is not kept; saying so keeps the
     // response from reading as a plain cut.
@@ -126,16 +152,11 @@ pub fn apply_budget(
     let top_score = ranked.first().map_or(0.0, |top| top.final_score);
     let relevant = relevant_rows(&ranked, budget.min_score);
     let blocks_cut_by_relevance = ranked.len() - relevant;
-    for (block, text) in ranked.into_iter().zip(row_texts).take(relevant).skip(budget.offset) {
-        if kept.len() >= budget.max_results {
-            break;
-        }
-        let Some(next_tokens) = total_tokens.checked_add(count_tokens(text)).filter(|t| *t <= budget.max_tokens) else {
-            break;
-        };
-        total_tokens = next_tokens;
-        kept.push(block);
-    }
+    let measured = relevant.min(row_texts.len());
+    let start = budget.offset.min(measured);
+    let page = row_texts.get(start..measured).unwrap_or_default();
+    let kept: Vec<RankedBlock> =
+        ranked.into_iter().skip(start).take(page_len(page, budget.max_results, budget.max_tokens)).collect();
 
     let outcome = TruncationOutcome::new(kept, total_before);
     SearchResponse {

@@ -5,7 +5,7 @@ implements the part of it that search reads. This file states what `types.rs` co
 
 None of these types derives `Serialize` or `Deserialize`: wire shapes belong to the output layer. A type with no
 caller is not defined (see the decision-log entry "Removed public types nothing builds or consumes" in
-`05-research-and-decisions.md`), so the spec's `SearchOptions`, `SearchLimits`, `SymbolsResult`, `DependentsResult`,
+`05-research-and-decisions.md`), so the spec's `SearchOptions`, `SearchLimits`, `DependentsResult`,
 `TsconfigMode`, `WorkspaceOptions` and `ExtractRequest` are not in `types.rs` until a command uses them.
 
 ## CodeBlock / RankedBlock / ParentContext
@@ -69,7 +69,7 @@ pub struct Diagnostic { pub kind: DiagnosticKind, pub path: Option<Utf8PathBuf>,
 pub enum DiagnosticKind { Degraded, Skipped, Warning, LossyRead }
 ```
 
-Every result type (today only `SearchResponse`) carries a `diagnostics: Vec<Diagnostic>` field. Per the
+Every result type (`SearchResponse`, `SymbolsResult`) carries a `diagnostics: Vec<Diagnostic>` field. Per the
 edge-case audit, **population of that field is inconsistently specified** — do not assume every
 degradation path pushes a `Diagnostic`. Confirmed gaps: `dependents` drops unanalyzable files
 with only a `tracing::warn!`, never a `Diagnostic` (07-edge-cases..., Part 1 finding #1); most
@@ -81,6 +81,7 @@ When implementing a command that can degrade, check that command's own spec text
 
 - `SymbolKind` — universal (`Function, Method, Constructor, Class, Struct, Enum, Interface, TypeAlias, Property, Field, Variable, Module`) + Rust-only (`Impl, Macro`) + `Other` catch-all. `Copy`.
 - `SearchResponse { results: Vec<RankedBlock>, top_score, total_blocks_before_truncation, blocks_cut_by_relevance, offset, truncated, diagnostics }` — top-level `search` command output. Counts and the top score only: the output layer words the truncation hint and prints `relevance` from `top_score`. `blocks_cut_by_relevance` is how many of the blocks left out the relevance cut dropped; the row and token caps dropped the rest, so the hint names the flag that lifts each.
+- `SymbolsResult { symbols: Vec<CodeBlock>, diagnostics }` — the `symbols` command's result: every block of the files asked for whose `name` is `Some`, in path order and then by `span.start`, a holder before its members. It reuses `CodeBlock` instead of the spec's `SymbolEntry`, which stays deleted; uncapped, and the output layer pages it.
 - `LineHit { line_number, text, match_starts }` — internal grep-hit representation only. `match_starts` holds the offsets in `text` (the lossy-decoded line) at which a match starts, as ranges of consecutive offsets; `owned_hits` adds the line's start to get offsets in the analyzed source.
 
 ## Types removed until a command reads them
