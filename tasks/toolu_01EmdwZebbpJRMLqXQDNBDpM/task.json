@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01EmdwZebbpJRMLqXQDNBDpM",
+  "agent_id": "a48dd0586ffb35d0c",
+  "task_description": "Build extract and count-tokens",
+  "token_usage": {
+    "input_tokens": 216,
+    "cache_creation_tokens": 273966,
+    "cache_read_tokens": 21101541,
+    "output_tokens": 78478,
+    "api_call_count": 106
+  },
+  "started_at": "2027-01-01T12:25:29.009115-08:00",
+  "completed_at": "2027-01-01T12:46:45.269806-08:00"
+}
