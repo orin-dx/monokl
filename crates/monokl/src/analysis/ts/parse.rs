@@ -6,10 +6,12 @@ use std::borrow::Cow;
 
 use camino::Utf8Path;
 use oxc_allocator::Allocator;
+use oxc_ast::StaticPropertyName;
 use oxc_ast::ast::{
     ArrowFunctionBody, BindingIdentifier, BindingPattern, Class, ClassElement, Declaration,
     ExportDefaultDeclarationKind, Expression, Function, MethodDefinition, MethodDefinitionKind, ObjectExpression,
-    ObjectProperty, ObjectPropertyKind, PropertyDefinition, PropertyKind, Statement, VariableDeclaration,
+    ObjectMethodProperty, ObjectProperty, ObjectPropertyKind, PropertyDefinition, PropertyKey, Statement,
+    VariableDeclaration,
 };
 use oxc_parser::{ParseOptions, Parser};
 use oxc_span::{GetSpan, SourceType, Span};
@@ -244,6 +246,7 @@ impl Extractor<'_> {
             for property in &object.properties {
                 match property {
                     ObjectPropertyKind::ObjectProperty(property) => self.object_property_block(property, &parent),
+                    ObjectPropertyKind::MethodProperty(method) => self.object_method_block(method, &parent),
                     ObjectPropertyKind::SpreadProperty(_) => {}
                 }
             }
@@ -305,7 +308,7 @@ impl Extractor<'_> {
         };
         let head_start = method.decorators.last().map_or(method.span.start, |d| d.span.end);
         let signature = self.member_signature(head_start, Body { span: body.span, is_block: true });
-        self.member_block(method.span, node_kind, method.key.name(), signature, parent);
+        self.member_block(method.span, node_kind, key_name(&method.key), signature, parent);
     }
 
     /// A property holding an arrow or function expression: `handle = async (req) => { ... }`. Any other value is data,
@@ -314,20 +317,22 @@ impl Extractor<'_> {
         let Some(body) = property.value.as_ref().and_then(function_body) else { return };
         let head_start = property.decorators.last().map_or(property.span.start, |d| d.span.end);
         let signature = self.member_signature(head_start, body);
-        self.member_block(property.span, SymbolKind::Property, property.key.name(), signature, parent);
+        self.member_block(property.span, SymbolKind::Property, key_name(&property.key), signature, parent);
     }
 
-    /// An object property that is a method (`async f() { ... }`, a getter or a setter) or holds an arrow or function
-    /// expression (`f: () => { ... }`). Any other value is data, which the object's block shows well enough.
+    /// An object property that holds an arrow or function expression (`f: () => { ... }`). Any other value is data,
+    /// which the object's block shows well enough.
     fn object_property_block(&mut self, property: &ObjectProperty<'_>, parent: &Holder) {
         let Some(body) = function_body(&property.value) else { return };
-        let node_kind = if property.method || property.kind != PropertyKind::Init {
-            SymbolKind::Method
-        } else {
-            SymbolKind::Property
-        };
         let signature = self.member_signature(property.span.start, body);
-        self.member_block(property.span, node_kind, property.key.name(), signature, parent);
+        self.member_block(property.span, SymbolKind::Property, key_name(&property.key), signature, parent);
+    }
+
+    /// An object method with a body (`async f() { ... }`), getter or setter.
+    fn object_method_block(&mut self, method: &ObjectMethodProperty<'_>, parent: &Holder) {
+        let Some(body) = &method.value.body else { return };
+        let signature = self.member_signature(method.span.start, Body { span: body.span, is_block: true });
+        self.member_block(method.span, SymbolKind::Method, key_name(&method.key), signature, parent);
     }
 
     fn member_block(
@@ -404,9 +409,15 @@ fn declaration_name(declaration: &Declaration<'_>) -> Option<String> {
         Declaration::VariableDeclaration(declaration) => variable_name(declaration),
         Declaration::TSNamespaceDeclaration(declaration) => binding_name(Some(&declaration.id)),
         Declaration::TSImportEqualsDeclaration(declaration) => binding_name(Some(&declaration.id)),
-        Declaration::TSExternalModuleDeclaration(declaration) => Some(declaration.id.value.as_str().to_owned()),
+        Declaration::TSExternalModuleDeclaration(declaration) => declaration.id.value.as_str().map(str::to_owned),
         Declaration::TSGlobalDeclaration(_) => None,
     }
+}
+
+/// The name a property key gives its member: an identifier, a private name without its `#`, or a literal. A computed
+/// key, and a literal name that is not valid UTF-8 (a lone surrogate), give none.
+fn key_name<'a>(key: &PropertyKey<'a>) -> Option<Cow<'a, str>> {
+    key.name().and_then(StaticPropertyName::into_cow_str)
 }
 
 fn binding_name(id: Option<&BindingIdentifier<'_>>) -> Option<String> {

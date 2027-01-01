@@ -750,6 +750,27 @@ Trail 362.
 - **Measured** (retired instructions, min of 5 interleaved runs, load 53 to 70): TypeScript v5.9.3 `createProgram` 4,100 to 1,220 M (-70%), no-match 4,051 to 825 M (-80%), `resolve module name` -30%, `return` -33%. zod, stress `bigline`, `biggen` and `many` have no test directories to skip and do not change beyond noise.
 - **Checked.** A differential test walks the fixtures, the crate source, every `target/rg-compare` and `target/bench` repository and a property-generated tree of test-like names with tests skipped, and compares the files found with the files found with tests allowed less `is_test_path`, with and without ignore files. Output of 261 harness queries plus `regex:\w+` per repository, at default flags, `--tests` and `--no-ignore`, is byte-identical to main (783 runs).
 
+## 56. The Rust pin is 1.101.0 and the MSRV is 1.98 (2026-12-30)
+
+- **Decision.** `.prototools` pins Rust 1.101.0, and `rust-version` is 1.98. CI's MSRV job reads `rust-version`, so it checks 1.98 with no other edit.
+- **Why 1.98.** The next OXC (0.159) and `ra_ap_syntax` (0.0.363) releases need it, and the owner approved the raise. The raise is its own change so a regression from the toolchain is separate from one from the parsers.
+- **Lints that moved.** Clippy reads `rust-version`, so the raise turned on `map_unwrap_or`'s `map_or_default` suggestion (`rank/boost.rs`). Cargo 1.101 warns on unused `[workspace.package]` fields, so `version` and `keywords` left the table; no crate inherits them. Clippy 1.98 flags `float_cmp` on `assert_eq!` of two `f64`s where 1.101 does not, so `readme_defaults` compares `to_bits()`, which passes on both.
+- **Checked.** `cargo clippy --workspace --all-targets` with and without default features is clean on 1.98 and 1.101.0, and `cargo +1.98 check --workspace --all-targets --all-features --locked` passes.
+
+## 57. OXC 0.164 and `ra_ap_syntax` 0.0.374 (2026-12-30)
+
+- **Decision.** `oxc_allocator`, `oxc_ast`, `oxc_parser` and `oxc_span` go from 0.152 to 0.164, and `ra_ap_syntax` from 0.0.349 to 0.0.374. Both need Rust 1.98, which is the MSRV since entry 56.
+- **OXC API changes the analyzer follows.**
+  - `ObjectPropertyKind` gained `MethodProperty(ObjectMethodProperty)`, and `ObjectProperty` lost `kind` and `method`. A method, getter or setter is its own variant now, so `object_method_block` takes it and `object_property_block` only sees `key: value` properties.
+  - `PropertyKey::name()` returns `StaticPropertyName`, which can hold a lone surrogate. `key_name` converts it to UTF-8 and gives `None` when it cannot, so such a member has no name. The same goes for a `declare module "..."` name (`StringLiteral::value` is a `JSStr` now). The old API gave a name there; which one was not checked. No fixture or harness file has such a name.
+  - The visitor moved to a new crate, `oxc_ast_visit`. monokl does not use it, so it is not a dependency.
+- **`ra_ap_syntax` change the analyzer follows.** A doc comment is a `DOC_COMMENT` node inside the item, not a `COMMENT` token, so the signature scan skips it as well. Without that, a Rust signature began at `///` (4 tests failed on it).
+- **Not taken.** OXC 0.165.1 needs Rust 1.99. Raising the MSRV to 1.99 would allow it; the owner did not approve that, so 0.164 is the newest at MSRV 1.98. `ra_ap_syntax` 0.0.374 pulls `rowan` 0.18.0-alpha.2, a pre-release; `cargo deny` accepts it.
+- **Checked.**
+  - Old binary (main at the Rust 1.101 change) against the new one, 222 harness queries at default flags: 0 differ. With `--min-score 0 --max-results 1000000 --max-tokens 100000000` and with a `regex:\w+` search of every cached repository at `--snippet-lines 3`: 0 differ.
+  - `just span-invariants`: 0 violations in all 11 repositories. `just rg-compare`: identifiers 59/59, questions 17/18, members 15/16, Rust fd 22/24, held-out 32/33 and 22/22, held-out Rust 35/36, react-hook-form 14/14, all as before. `just agent-cost`: 206 of 222 answerable.
+  - Speed, warm cache, minimum over 11 to 25 alternating runs on a loaded machine (load average near 80): relative to `rg`, `stress/many` 2.52 old and 2.52 new, zod `string` 2.05 and 2.05, `stress/biggen` 8.3 and 6.9 (the new binary is faster), `stress/bigline` 0.51 and 0.52. No slowdown beyond the noise.
+
 ## 58. Row texts are rendered 125,000 at a time, and a page holds at most 125,000 rows (2026-12-31)
 
 - **Bug.** `monokl search` printed `search: []` with `totalCount` set whenever the ranking held more than 125,000 blocks (two files of 100,000 declarations each, or one file of 126,000). The budget measures each row by the text `search_row_texts` renders, and that function rendered the whole ranking as one michi table. michi refuses a table of more than `michi::toon::MAX_CELLS` (1,000,000) cells and prints a `toon_validation_failed` block instead, which has no indented row lines, so the function returned no texts. `apply_budget` zipped the ranking with the empty list and kept nothing. Its length check was a `debug_assert_eq!`, so a debug build panicked and a release build printed nothing. One language alone worked only because each stayed under 125,000 blocks.
