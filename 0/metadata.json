@@ -1,0 +1,128 @@
+{
+  "cli_version": "0.14.2-nightly.202612300615.dfdbf256a",
+  "checkpoint_id": "01MB7DCGYZNHCXD20MJ941YA73",
+  "session_id": "4d63c23c-6ff0-4d73-a10d-df32db6d5631",
+  "strategy": "manual-commit",
+  "created_at": "2027-01-01T01:21:45.692563Z",
+  "branch": "fix/unranked-hint",
+  "checkpoints_count": 1,
+  "save_step_count": 1,
+  "files_touched": [
+    ".changeset/unranked-path-order-hint.md",
+    "README.md",
+    "crates/monokl/src/output/agent.rs",
+    "docs/architecture/query-and-ranking.md"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-opus-5-5",
+  "turn_id": "5f690a5d1bfc",
+  "previous_checkpoint_id": "01MB7D3PYYJJ0FB0N1R1MB2FRH",
+  "compact_transcript_start": 0,
+  "token_usage": {
+    "input_tokens": 28,
+    "cache_creation_tokens": 26750,
+    "cache_read_tokens": 2877931,
+    "output_tokens": 6328,
+    "api_call_count": 14,
+    "subagent_tokens": {
+      "input_tokens": 66,
+      "cache_creation_tokens": 441814,
+      "cache_read_tokens": 4060727,
+      "output_tokens": 14250,
+      "api_call_count": 33
+    },
+    "subagent_tokens_complete": true
+  },
+  "session_token_usage": {
+    "input_tokens": 532,
+    "cache_creation_tokens": 736604,
+    "cache_read_tokens": 46815449,
+    "output_tokens": 138857,
+    "api_call_count": 242,
+    "subagent_tokens": {
+      "input_tokens": 1619,
+      "cache_creation_tokens": 6253383,
+      "cache_read_tokens": 132506360,
+      "output_tokens": 491166,
+      "api_call_count": 837
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 373,
+    "layers": {
+      "betterleaks": 2,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 371,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "session_metrics": {
+    "turn_count": 49
+  },
+  "summary": {
+    "intent": "Resume interrupted work on the monokl repo (perf, security robustness, output sanitizer, #137 leak PRs and an architecture evaluation), then get all open PRs green, current and conflict-free, and land the identified follow-up fixes swiftly without over-engineering.",
+    "outcome": "Recovered and finished the interrupted agent work, with nearly all PRs (#130-#151) merged, the decision log frozen to stop recurring conflicts, and the architecture evaluation published as a shareable doc. Five follow-up agents are still running, and release #148 is blocked on a slow macOS test whose fix is in PR #152 (ready, CI pending).",
+    "learnings": {
+      "repo": [
+        "PRs are opened through Entire trails (`entire trail link <trail> --branch <b> --base main`), never `gh pr create`; resolve an Entire finding in Entire before pushing its fix.",
+        "The main ruleset has a merge queue and dismisses stale reviews on every push, so needlessly merging main into non-conflicting branches reruns macOS CI and clears approvals. Only update a branch when GitHub shows CONFLICTING.",
+        "The 'Entire Gates' check fails only when the approvals gate is waiting on the owner; it is not something to fix.",
+        "docs/spec/05-research-and-decisions.md was a shared append-only file that caused repeated conflicts on every merge. It is now closed (#151). Decisions go to ADRs, evidence goes in the PR description, and spec errors are fixed in place.",
+        "The macOS Intel runner (macos-15-intel) is slow (~20 min). A test rendering 125,200 results exceeds the default 30 s search timeout there, so the watchdog stops the search and it prints no rows. Fix (#152): large-input CLI tests use `--timeout 0`.",
+        "michi 0.12 keeps DomainError fields private and caps a TOON table at 1,000,000 cells. Output rendering is chunked at 125,000 rows and `--max-results` is clamped to 125,000 (MAX_ROWS).",
+        "NUL-byte files are skipped silently per a ratified decision (§18), which contradicts AGENTS.md's 'nothing skipped without a count'. The fix counts only files with an analyzed extension (`binary_sources`).",
+        "The `ignore` crate offers no hook to cap ignore-file size, so the fix checks a directory's `.gitignore`/`.ignore` (regular file, under 64 KiB) before the walk enters it.",
+        "macOS cannot create non-UTF-8 file names, so tests for them only fail on Linux CI; #139's failing test was really a test-layout issue (file inside a `test/` dir).",
+        "Files over 256 KiB are streamed and keep the passthru path; smaller CRLF files are searched on a `\\r\\n`→`\\n` copy (#143).",
+        "A flaky property test (`no_rendered_search_holds_a_hidden_character`) failed on a ZWJ between non-emoji characters; fixed in #149 with a committed seed."
+      ],
+      "code": [
+        {
+          "path": "crates/monokl/src/output/agent.rs",
+          "finding": "`to_domain_error` escapes message and causes via `sanitize::escape`, rebuilds the error with `DomainError::new` + `.cause`, then applies `retryable(false)` and `context`. #147's `cut_long_cause_lines` is limited to RegexBuild errors only, per an Entire finding."
+        },
+        {
+          "path": "crates/monokl/src/cli.rs",
+          "finding": "`budget_and_view` (from #144) holds the `MAX_ROWS` clamp from #141, so `max_results` is clamped once and shared by Budget and SearchView."
+        }
+      ],
+      "workflow": [
+        "Subagents sharing one session call EnterWorktree, which flips the session's worktree binding and makes other agents' edits and Bash calls get refused. Use absolute paths, confirm the branch before every commit and push, and use `gh --repo` and the Read tool as workarounds.",
+        "The sandbox makes `.git/worktrees` read-only, `gh` fail certificate verification, and the job tmp dir unwritable. Git worktree operations and `gh` need the sandbox disabled, and `$TMPDIR` differs between sandboxed and unsandboxed runs.",
+        "Clearing `/tmp` destroyed the scratch reports the agents depended on. Lost files can be rebuilt from subagent JSONL transcripts (tool results and Write inputs).",
+        "Rebase needs a force-push, which is forbidden, so merging main into the branch is used instead, and only when GitHub shows a conflict.",
+        "Teammate messages are reports to verify against live `gh` state, not ground truth. Agent summaries were often restated without rerunning their checks.",
+        "A load average of 238 came from other sessions' `cargo-mutants` runs competing with five monokl agents and fresh per-worktree build dirs, so local checks were very slow.",
+        "Measure performance in retired instructions (min of 5-7 interleaved runs) rather than wall-clock when the machine is loaded.",
+        "Stop-hook feedback requires a 'Not verified:' line whenever there are uncommitted changes."
+      ]
+    },
+    "friction": [
+      "Recurring merge conflicts at the end of the shared decision log re-appeared after each merge, wasting tokens, CI runs and runners, and the user was angry about it.",
+      "I claimed conflicts were fixed without watching main, and they returned when another PR merged.",
+      "The user's request to rebase conflicted with the no-force-push rule, so I merged main instead.",
+      "Worktree binding flips between the two concurrent fix agents slowed both.",
+      "The macOS Intel CI job is very slow and the rerun failed identically, so the release #148 is blocked.",
+      "The machine was heavily overloaded (load 238), and the user was frustrated that everything was slow.",
+      "`/tmp` was wiped in the interruption, and the agents' briefs and reports had to be recovered from transcripts.",
+      "Sandbox limits (git worktree writes, `gh` TLS, the tmp dir) forced repeated unsandboxed reruns, and the rtk hook sometimes caused the classifier to ask for reissue.",
+      "Three agent worktrees were left locked by dead processes, and the large `target/` folders made cleanup slow.",
+      "The arch-eval agent said 9 of 11 security findings were fixed while the published doc says 8 plus one partial, a minor inconsistency."
+    ],
+    "open_items": [
+      "Release 0.9.0 (#148) is blocked on its macOS test. Merge #152 (ready, CI pending), then refresh or rerun #148, then run `just verify-release 0.9.0`.",
+      "Running agents: walk-bounds (`fix/walk-skips-counted`), regex-limits (`fix/regex-size-limit`), search-waste (`-term` survivors and BM25 counts) and agent-honesty (unranked hint, SECURITY.md paragraph, ADR 0003 promise removal). None have pushed yet.",
+      "Not yet confirmed whether Callisto refreshes #148 automatically after #152 merges, or whether nextest's own per-test timeout could still trip on the Intel runner.",
+      "Unlock and remove three stale locked agent worktrees after the cleanup finishes.",
+      "Deferred until a named trigger: analyzer conformance suite and per-language rules (third language), gold set for ranking, instruction-count benchmarks, outline view and follow-up hints.",
+      "Still unbounded: the growing-file read (finding 5), plus the 13-byte query `regex:a{1000}{1000}` until the regex size-limit fix lands.",
+      "#144's watchdog prints no partial rows when it fires (accepted). #139 no longer reports problems inside skipped test directories (accepted)."
+    ]
+  }
+}
