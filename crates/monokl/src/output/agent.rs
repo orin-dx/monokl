@@ -166,15 +166,24 @@ fn parent_cell(parent: Option<&crate::types::ParentContext>, escaped: &mut usize
 /// It is computed from the same float the ranking sorts by and the relevance cut compares, never from a printed score.
 /// A row the cut keeps scores at least `min_score` times the top, so it shows at least `100 * min_score` (a row within
 /// half a point below that line rounds up onto it). A `top` that is not positive leaves nothing to divide by; every row
-/// then ties with the top under the cut, so each shows 100.
+/// then ties with the top under the cut, so each shows 100, and the rows are in path order, which a hint says.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     reason = "the value is rounded and clamped to 0..=100"
 )]
 fn relevance_percent(score: f64, top: f64) -> usize {
-    if top > 0.0 { (score / top * 100.0).round().clamp(0.0, 100.0) as usize } else { 100 }
+    if is_ranked(top) { (score / top * 100.0).round().clamp(0.0, 100.0) as usize } else { 100 }
 }
+
+/// Whether a ranking whose best score is `top` ordered its rows by score. A `top` that is not positive means no row held
+/// a word the ranking scores, so the rows fell back to path order.
+fn is_ranked(top: f64) -> bool {
+    top > 0.0
+}
+
+/// The hint under rows that were not ranked.
+const UNRANKED_HINT: &str = "rows are in path order: no row matched a ranked word (stop words such as return, and regex terms, are not ranked); query identifier names to rank them";
 
 /// The cells of one row; `escaped` counts the characters shown as escapes.
 fn search_row(
@@ -293,6 +302,9 @@ fn search_hints(response: &SearchResponse, view: &SearchView, escaped: &mut usiz
     let shown =
         michi::TruncationOutcome::new(response.results.iter().collect(), response.total_blocks_before_truncation);
     let mut hints: Vec<michi::Hint> = shown.hint(truncation_guidance(response, view)).into_iter().collect();
+    if !response.results.is_empty() && !is_ranked(response.top_score) {
+        hints.push(michi::Hint::new(UNRANKED_HINT));
+    }
     hints.extend(
         diagnostic_lines(&response.diagnostics)
             .into_iter()
@@ -1266,7 +1278,28 @@ mod projection_tests {
             render_search(&response, &SearchView::default()),
             "search[2]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevance}:\n  \
              src/f1.rs,1,2,function,null,null,null,100\n  \
-             src/f2.rs,2,3,function,null,null,null,100"
+             src/f2.rs,2,3,function,null,null,null,100\n\
+             help[1]: \"rows are in path order: no row matched a ranked word (stop words such as return, and regex terms, \
+             are not ranked); query identifier names to rank them\""
+        );
+    }
+
+    #[test]
+    fn ranked_rows_get_no_path_order_hint() {
+        let response = SearchResponse {
+            results: scored_blocks(&[1.0, 0.5]),
+            top_score: 1.0,
+            total_blocks_before_truncation: 2,
+            blocks_cut_by_relevance: 0,
+            offset: 0,
+            truncated: false,
+            diagnostics: Vec::new(),
+        };
+        assert_eq!(
+            render_search(&response, &SearchView::default()),
+            "search[2]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevance}:\n  \
+             src/f1.rs,1,2,function,null,null,null,100\n  \
+             src/f2.rs,2,3,function,null,null,null,50"
         );
     }
 
