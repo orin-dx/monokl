@@ -123,6 +123,18 @@ fn an_invalid_regex_fails_with_a_structured_error() {
 }
 
 #[test]
+fn a_short_regex_that_compiles_too_large_fails_with_a_structured_error() {
+    let output = monokl(&["search", "regex:a{1000}{1000}", "."]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(
+        stderr(&output),
+        "error: invalid_input\nmessage: \"regex_build: regex compilation failed\"\n\
+         causes[1]: compiled regex exceeds size limit of 10485760\nexit_code: 1\n"
+    );
+}
+
+#[test]
 fn a_deeply_nested_file_is_searched_like_any_other() {
     let dir = tempfile::tempdir().unwrap();
     let nested = format!("export const needle = /'/;\nexport const x = {}1{};\n", "(".repeat(1000), ")".repeat(1000));

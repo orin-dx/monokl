@@ -546,11 +546,24 @@ struct Matchers {
     each: Vec<RegexMatcher>,
 }
 
+/// The most memory one compiled pattern may use, for its NFA and, separately, for its lazy DFA cache.
+///
+/// The regex crate's defaults (100 MiB and 1000 MiB) let a 13-byte pattern such as `a{1000}{1000}` take about 680 MiB.
+/// 10 MiB is twice what `\w{1,100}` needs and 30 times a 4096-byte literal, the longest a query can be.
+pub(crate) const REGEX_SIZE_LIMIT: usize = 10 << 20;
+
+/// The builder every user pattern is compiled with: case-insensitive and held to [`REGEX_SIZE_LIMIT`], so a pattern
+/// over it fails with [`MonoklError::RegexBuild`] before any file is read.
+pub(crate) fn matcher_builder() -> RegexMatcherBuilder {
+    let mut builder = RegexMatcherBuilder::new();
+    builder.case_insensitive(true).size_limit(REGEX_SIZE_LIMIT).dfa_size_limit(REGEX_SIZE_LIMIT);
+    builder
+}
+
 /// Compiles each pattern alone, then all together, so an invalid one always fails the search. `None` when there are no
 /// patterns.
 fn compile(patterns: &[&str]) -> Result<Option<Matchers>> {
-    let mut builder = RegexMatcherBuilder::new();
-    builder.case_insensitive(true);
+    let builder = matcher_builder();
     // `build_many` joins the patterns with `|` before parsing, so halves such as `(a` and `b)` would compile together.
     let each = patterns.iter().map(|pattern| builder.build(pattern)).collect::<std::result::Result<Vec<_>, _>>()?;
     if patterns.is_empty() {
@@ -1474,12 +1487,19 @@ mod tests {
     #[case::alone(&["("])]
     #[case::beside_a_valid_pattern(&["alpha", "("])]
     #[case::halves_that_would_compile_once_joined(&["(alpha", "beta)"])]
+    #[case::over_the_size_limit(&["a{1000}{1000}"])]
     fn an_invalid_pattern_fails_the_whole_search_before_walking(#[case] patterns: &[&str]) {
         // The root does not exist, so a walk would fail with a different error.
         let (_dir, root) = tree(&[]);
         let missing = root.join("missing");
         let err = search_files(&missing, patterns, &TextSearchOptions::default()).unwrap_err();
         assert!(matches!(err, MonoklError::RegexBuild(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn a_broad_bounded_repetition_compiles_under_the_size_limit() {
+        // `\w` is Unicode-aware, so each repetition costs about 50 KB; 100 of them use half the limit.
+        assert_eq!(compile(&[r"\w{1,100}"]).unwrap().map(|matchers| matchers.each.len()), Some(1));
     }
 
     fn assert_walk_error_naming(root: &Utf8Path, err: MonoklError) {
