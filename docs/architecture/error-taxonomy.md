@@ -17,6 +17,7 @@ pub enum MonoklError {
     RegexBuild(#[from] grep_regex::Error),
     NonUtf8Path { path: std::path::PathBuf },
     TooManyTerms { count: usize, limit: usize },
+    QueryTooLong { bytes: usize, limit: usize },
 }
 
 pub type Result<T> = std::result::Result<T, MonoklError>;
@@ -37,6 +38,7 @@ non-breaking. The CLI prints a failed search as a structured error on stderr thr
 | `RegexBuild` | `RegexMatcherBuilder::build()` fails to compile a query pattern | `text_search::search_files` compiles each pattern alone, then all together, before walking; auto via `#[from]`/`?`. The per-term highlighting compile must fail the same way (05 §18, #7) — see gap 3 |
 | `NonUtf8Path` | `Utf8PathBuf::from_path_buf` fails at a canonicalization boundary | The search root's canonicalization in `pipeline`. NOT raised mid-walk — see gap 4 |
 | `TooManyTerms` | Query term count exceeds `LIMIT: usize = 64` | Query parse, `parse(&opts.query)` (01-core:831) |
+| `QueryTooLong` | Query text exceeds `MAX_QUERY_BYTES = 4096` | `pipeline::search_reading`, before the query is parsed or taken as an `--exact` literal |
 
 ## Known contract gaps — must be resolved, not ported as-is
 
@@ -115,7 +117,7 @@ silently pick one when implementing — spec@1 for this subsystem must state the
 
 Two earlier spec drafts declared `Parse { path, details: String }` and `Query { input, message: String }`; both were
 removed because nothing constructs them: parse failures surface via `FileAnalysis::had_parse_errors` +
-`tracing::warn!` (§17), and query failures only ever raise `TooManyTerms`.
+`tracing::warn!` (§17), and query failures only ever raise `TooManyTerms` or `QueryTooLong`.
 
 The code also lacks the variants whose only construction sites are in unbuilt modules: `Json`, `StaleDiskCache` and
 `LockPoisoned` (cache), `InvalidGitRef` and `Git` (git-scoped queries), `SymlinkRejected` and `FileTooLarge` (I/O

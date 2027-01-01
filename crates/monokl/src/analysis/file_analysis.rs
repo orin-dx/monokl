@@ -29,6 +29,14 @@ pub enum Degradation {
         /// The deepest nesting the analyzer parses.
         cap: usize,
     },
+    /// The source would make the parser read its bytes again more times in all than the analyzer allows, which costs
+    /// time and memory out of proportion to its length. A scan before the parse found it, so the parser never ran.
+    TooCostly {
+        /// How many bytes the scan estimates the parser would read again.
+        work: usize,
+        /// The most the analyzer lets a file cost.
+        cap: usize,
+    },
 }
 
 impl fmt::Display for Degradation {
@@ -42,6 +50,11 @@ impl fmt::Display for Degradation {
             Self::TooDeep { depth, cap } => {
                 write!(f, "file nests too deeply to analyze (depth {depth}, over the cap of {cap})")
             }
+            Self::TooCostly { work, cap } => write!(
+                f,
+                "file too costly to parse: nested arrow function defaults ({work} bytes to read again, over the cap of \
+                 {cap})"
+            ),
         }
     }
 }
@@ -72,6 +85,7 @@ mod tests {
     #[case(Degradation::Panicked, "parser panicked")]
     #[case(Degradation::ThreadUnavailable, "could not start a parse thread")]
     #[case(Degradation::TooDeep { depth: 9_000, cap: 8_000 }, "file nests too deeply to analyze (depth 9000, over the cap of 8000)")]
+    #[case(Degradation::TooCostly { work: 9_000, cap: 8_000 }, "file too costly to parse: nested arrow function defaults (9000 bytes to read again, over the cap of 8000)")]
     fn a_degradation_names_its_reason(#[case] degradation: Degradation, #[case] text: &str) {
         assert_eq!(degradation.to_string(), text);
     }
