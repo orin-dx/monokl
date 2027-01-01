@@ -4,12 +4,19 @@ use std::collections::BTreeMap;
 use camino::Utf8Path;
 use michi::toon::Value;
 
+use super::sanitize;
 use crate::error::MonoklError;
 use crate::types::{Diagnostic, RankedBlock, SearchResponse};
 
-/// Maps `None` to [`Value::Null`], so a reader can tell an absent field from an empty string.
-fn opt_cell(s: Option<&str>) -> Value {
-    s.map_or(Value::Null, Value::from)
+/// A text cell, with each character a reader cannot see or a terminal acts on shown as an escape and added to
+/// `escaped` (see [`sanitize::escape`]). Every text cell of a row goes through here, so none can skip the escape.
+fn text_cell(text: &str, escaped: &mut usize) -> Value {
+    Value::from(sanitize::escape(text, escaped).as_ref())
+}
+
+/// [`text_cell`] that maps `None` to [`Value::Null`], so a reader can tell an absent field from an empty string.
+fn opt_cell(text: Option<&str>, escaped: &mut usize) -> Value {
+    text.map_or(Value::Null, |text| text_cell(text, escaped))
 }
 
 /// The most snippet lines a row can show, and the largest value `--snippet-lines` takes.
@@ -150,8 +157,8 @@ fn inside(head: &std::ops::Range<usize>, start: usize, text: &str) -> bool {
 
 /// The `parent` cell: the kind and name of the block's parent, such as `class Foo` for a method; `null` for a
 /// top-level block.
-fn parent_cell(parent: Option<&crate::types::ParentContext>) -> Value {
-    opt_cell(parent.map(|p| format!("{} {}", p.kind.as_str(), p.name)).as_deref())
+fn parent_cell(parent: Option<&crate::types::ParentContext>, escaped: &mut usize) -> Value {
+    opt_cell(parent.map(|p| format!("{} {}", p.kind.as_str(), p.name)).as_deref(), escaped)
 }
 
 /// The `relevance` cell: `score` as a whole percent of `top`, the best score of the whole ranking, so the top row is 100.
@@ -169,15 +176,21 @@ fn relevance_percent(score: f64, top: f64) -> usize {
     if top > 0.0 { (score / top * 100.0).round().clamp(0.0, 100.0) as usize } else { 100 }
 }
 
-fn search_row(block: &crate::types::RankedBlock, top_score: f64, snippet_lines: usize) -> [Value; 8] {
+/// The cells of one row; `escaped` counts the characters shown as escapes.
+fn search_row(
+    block: &crate::types::RankedBlock,
+    top_score: f64,
+    snippet_lines: usize,
+    escaped: &mut usize,
+) -> [Value; 8] {
     [
-        Value::from(block.block.file.as_str()),
+        text_cell(block.block.file.as_str(), escaped),
         Value::from(block.block.line_start),
         Value::from(block.block.line_end),
-        Value::from(block.block.node_kind.as_str()),
-        parent_cell(block.block.parent.as_ref()),
-        opt_cell(signature_cell(&block.block).as_deref()),
-        opt_cell(snippet(&block.block, snippet_lines).as_deref()),
+        text_cell(block.block.node_kind.as_str(), escaped),
+        parent_cell(block.block.parent.as_ref(), escaped),
+        opt_cell(signature_cell(&block.block).as_deref(), escaped),
+        opt_cell(snippet(&block.block, snippet_lines).as_deref(), escaped),
         Value::from(relevance_percent(block.final_score, top_score)),
     ]
 }
@@ -192,8 +205,9 @@ const SEARCH_FIELDS: [&str; 8] =
 /// table keeps michi's cell quoting and truncation as the only definition of a row.
 pub fn search_row_texts(blocks: &[RankedBlock], snippet_lines: usize) -> Vec<String> {
     let top_score = blocks.first().map_or(0.0, |top| top.final_score);
+    let mut escaped = 0;
     let rows: Vec<Vec<Value>> =
-        blocks.iter().map(|block| search_row(block, top_score, snippet_lines).to_vec()).collect();
+        blocks.iter().map(|block| search_row(block, top_score, snippet_lines, &mut escaped).to_vec()).collect();
     let rendered =
         michi::AgentResponse::new("search").items(rows, SEARCH_FIELDS.as_slice()).render(michi::OutputFormat::Text);
     // Rows are the indented lines under the header. michi prints blocks that are not rows (`truncated[N]{..}:` for a
@@ -203,11 +217,14 @@ pub fn search_row_texts(blocks: &[RankedBlock], snippet_lines: usize) -> Vec<Str
 
 /// Renders a search response as a TOON table of its rows, followed by the truncation count and hints. Each row's
 /// `relevance` is a percent of [`SearchResponse::top_score`], so a later page still measures against the first row.
+///
+/// A character a reader cannot see or a terminal acts on prints as a `\u{XXXX}` escape, and the last hint counts them.
 pub fn render_search(response: &SearchResponse, view: &SearchView) -> String {
+    let mut escaped = 0;
     let rows: Vec<Vec<Value>> = response
         .results
         .iter()
-        .map(|block| search_row(block, response.top_score, view.snippet_lines).to_vec())
+        .map(|block| search_row(block, response.top_score, view.snippet_lines, &mut escaped).to_vec())
         .collect();
     let fields = SEARCH_FIELDS.iter().map(|field| (*field).to_owned()).collect();
     // michi prints `totalCount` only when it exceeds the rows shown, or is 0 for an empty list.
@@ -215,7 +232,7 @@ pub fn render_search(response: &SearchResponse, view: &SearchView) -> String {
         michi::Section::toon("search", fields, rows).total_count(Some(response.total_blocks_before_truncation));
     michi::AgentResponse::new("search")
         .section(section)
-        .hints(search_hints(response, view))
+        .hints(search_hints(response, view, &mut escaped))
         .render(michi::OutputFormat::Text)
 }
 
@@ -258,16 +275,25 @@ fn truncation_guidance(response: &SearchResponse, view: &SearchView) -> String {
     if rest.is_empty() { last.to_owned() } else { format!("{}, or {last}", rest.join(", ")) }
 }
 
-fn search_hints(response: &SearchResponse, view: &SearchView) -> Vec<michi::Hint> {
+/// The hints under the rows. `escaped` arrives holding the escapes shown in the rows, gains those in the diagnostic
+/// lines, and is named in a last hint when there are any.
+fn search_hints(response: &SearchResponse, view: &SearchView, escaped: &mut usize) -> Vec<michi::Hint> {
     let shown =
         michi::TruncationOutcome::new(response.results.iter().collect(), response.total_blocks_before_truncation);
     let mut hints: Vec<michi::Hint> = shown.hint(truncation_guidance(response, view)).into_iter().collect();
-    hints.extend(diagnostic_lines(&response.diagnostics).into_iter().map(michi::Hint::new));
+    hints.extend(
+        diagnostic_lines(&response.diagnostics)
+            .into_iter()
+            .map(|line| michi::Hint::new(sanitize::escape(&line, escaped).into_owned())),
+    );
     let past_the_end = response.offset > 0 && response.total_blocks_before_truncation > 0;
     if response.results.is_empty() && !past_the_end {
         hints.push(michi::Hint::new(
             "only declarations and the members of their classes, objects, impls and traits are searched; for text in tests, calls or config try rg",
         ));
+    }
+    if *escaped > 0 {
+        hints.push(michi::Hint::new(sanitize::note(*escaped)));
     }
     hints
 }
@@ -1343,9 +1369,17 @@ impl ToDomainError for MonoklError {
             MonoklError::Walk { source, .. } => walk_error_code(source),
         };
 
-        // Prefixed after from_error_with_causes, which compares each cause against the unprefixed message to skip repeats.
-        let mut domain_err =
-            michi::DomainError::from_error_with_causes(code, self).retryable(false).context(self.monokl_code());
+        // The message and causes are escaped after from_error_with_causes, which redacts them and skips a cause the
+        // message already holds, so only text that prints is counted. michi keeps them private, so the error is rebuilt
+        // from the escaped text; nothing else is set on it yet.
+        let raw = michi::DomainError::from_error_with_causes(code, self);
+        let mut escaped = 0;
+        let mut domain_err = michi::DomainError::new(code, sanitize::escape(raw.message(), &mut escaped).into_owned());
+        for cause in raw.causes() {
+            domain_err = domain_err.cause(sanitize::escape(cause, &mut escaped).into_owned());
+        }
+        // Prefixed last, so the comparison above ran against the unprefixed message.
+        domain_err = domain_err.retryable(false).context(self.monokl_code());
 
         domain_err = match self {
             MonoklError::TooManyTerms { count, limit } => {
@@ -1356,6 +1390,9 @@ impl ToDomainError for MonoklError {
             | MonoklError::RegexBuild(_)
             | MonoklError::NonUtf8Path { .. } => domain_err,
         };
+        if escaped > 0 {
+            domain_err = domain_err.hint(sanitize::note(escaped));
+        }
 
         domain_err
     }
@@ -1527,5 +1564,163 @@ mod error_tests {
             ignore::Error::Loop { ancestor: std::path::PathBuf::from("/a"), child: std::path::PathBuf::from("/a/b") };
         let err = MonoklError::Walk { path: Utf8PathBuf::from("/x"), source: loop_err };
         assert_eq!(err.to_domain_error().code(), michi::ErrorCode::ExternalFailure);
+    }
+}
+
+#[cfg(test)]
+mod escape_tests {
+    use super::*;
+    use crate::types::{CodeBlock, DiagnosticKind, SymbolKind};
+    use camino::Utf8PathBuf;
+    use proptest::prelude::*;
+
+    fn row(file: &str, code: &str) -> RankedBlock {
+        RankedBlock {
+            block: CodeBlock {
+                file: Utf8PathBuf::from(file),
+                line_start: 1,
+                line_end: 2,
+                node_kind: SymbolKind::Function,
+                span: 0..code.len(),
+                parent_index: None,
+                code: code.to_owned(),
+                symbol_signature: Some("function needle()".to_owned()),
+                signature_span: Some(0..17),
+                where_start: None,
+                name: None,
+                matched_lines: vec![2],
+                parent: None,
+            },
+            final_score: 1.0,
+            rank: 1,
+        }
+    }
+
+    fn response(results: Vec<RankedBlock>, diagnostics: Vec<Diagnostic>) -> SearchResponse {
+        SearchResponse {
+            total_blocks_before_truncation: results.len(),
+            results,
+            top_score: 1.0,
+            blocks_cut_by_relevance: 0,
+            offset: 0,
+            truncated: false,
+            diagnostics,
+        }
+    }
+
+    #[test]
+    fn hidden_characters_in_a_file_name_and_a_snippet_print_as_escapes_and_are_counted() {
+        let rendered = render_search(
+            &response(
+                vec![row("bidi\u{202e}st.ts", "function needle() {\n  return \"a\u{e0041}\u{200b}b\";")],
+                Vec::new(),
+            ),
+            &SearchView::default(),
+        );
+        assert_eq!(
+            rendered,
+            r#"search[1]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevance}:
+  "bidi\\u{202e}st.ts",1,2,function,null,function needle(),"2: return \"a\\u{e0041}\\u{200b}b\";",100
+help[1]: "3 invisible or control characters are shown as \\u{XXXX} escapes""#
+        );
+    }
+
+    #[test]
+    fn a_hidden_character_in_a_diagnostic_file_name_prints_as_an_escape_and_is_counted() {
+        let diagnostics = vec![Diagnostic {
+            kind: DiagnosticKind::Skipped,
+            path: Some("a\u{9b}31m.ts".into()),
+            message: "unreadable".to_owned(),
+        }];
+        let rendered = render_search(
+            &response(vec![row("a.ts", "function needle() {\n  x();")], diagnostics),
+            &SearchView::default(),
+        );
+        assert_eq!(
+            rendered,
+            r#"search[1]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevance}:
+  a.ts,1,2,function,null,function needle(),"2: x();",100
+help[2]: "1 file skipped: unreadable: a\\u{009b}31m.ts","1 invisible or control character is shown as a \\u{XXXX} escape""#
+        );
+    }
+
+    #[test]
+    fn output_with_nothing_hidden_has_no_escape_note() {
+        let rendered = render_search(
+            &response(vec![row("日本.ts", "function needle() {\n  return \"👨\u{200d}👩 café\";")], Vec::new()),
+            &SearchView::default(),
+        );
+        assert_eq!(
+            rendered,
+            "search[1]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevance}:\n  \
+             日本.ts,1,2,function,null,function needle(),\"2: return \\\"👨\u{200d}👩 café\\\";\",100"
+        );
+    }
+
+    #[test]
+    fn the_row_texts_the_budget_measures_hold_the_escapes_that_print() {
+        let blocks = vec![row("a\u{e0041}.ts", "function needle() {\n  x();")];
+        assert_eq!(
+            search_row_texts(&blocks, DEFAULT_SNIPPET_LINES),
+            [r#"  "a\\u{e0041}.ts",1,2,function,null,function needle(),"2: x();",100"#]
+        );
+    }
+
+    #[test]
+    fn a_hidden_character_in_an_error_prints_as_an_escape_and_is_counted() {
+        let error: MonoklError =
+            crate::file_io::FileIoError::read("dir\u{2066}x/a.ts", std::io::Error::other("boom")).into();
+        assert_eq!(
+            error.to_domain_error().render(michi::OutputFormat::Text),
+            r#"error: external_failure
+message: "io: failed to read dir\\u{2066}x/a.ts"
+causes[1]: boom
+exit_code: 1
+help[1]: "1 invisible or control character is shown as a \\u{XXXX} escape""#
+        );
+    }
+
+    fn any_text() -> impl Strategy<Value = String> {
+        proptest::collection::vec(
+            prop_oneof![
+                any::<char>(),
+                (0x80u32..=0x9f).prop_map(|c| char::from_u32(c).unwrap_or('x')),
+                (0x2000u32..=0x206f).prop_map(|c| char::from_u32(c).unwrap_or('x')),
+                (0xe0000u32..=0xe01ef).prop_map(|c| char::from_u32(c).unwrap_or('x')),
+                Just('\u{feff}'),
+                Just('👨'),
+            ],
+            0..40,
+        )
+        .prop_map(|chars| chars.into_iter().collect())
+    }
+
+    /// The characters no output may hold, listed apart from the escape's own rule so the property checks it.
+    fn forbidden(c: char) -> bool {
+        matches!(
+            u32::from(c),
+            0x80..=0x9f | 0x200b..=0x200f | 0x2028..=0x202e | 0x2060 | 0x2066..=0x2069 | 0xfeff | 0xe0000..=0xe007f
+        )
+    }
+
+    proptest! {
+        #[test]
+        fn no_rendered_search_holds_a_hidden_character(file in any_text(), line in any_text(), message in any_text()) {
+            let diagnostics = vec![Diagnostic { kind: DiagnosticKind::Skipped, path: Some(file.clone().into()), message }];
+            let rendered = render_search(
+                &response(vec![row(&format!("{file}.ts"), &format!("function needle() {{\n  {line}"))], diagnostics),
+                &SearchView::default(),
+            );
+            let chars: Vec<char> = rendered.chars().collect();
+            for (i, &c) in chars.iter().enumerate() {
+                // The one documented exception: a zero-width joiner may stay between two emoji. Which symbols count as
+                // emoji is the escape's own table, so the property only asks that both neighbours be visible non-ASCII
+                // characters; a joiner at an edge, beside ASCII or beside another hidden character is never kept. The
+                // sanitizer's unit tests pin that one between letters of any script is escaped.
+                let visible_symbol = |n: Option<&char>| n.is_some_and(|&n| !n.is_ascii() && !forbidden(n));
+                let joins_symbols = c == '\u{200d}' && i > 0 && visible_symbol(chars.get(i - 1)) && visible_symbol(chars.get(i + 1));
+                prop_assert!(!forbidden(c) || joins_symbols, "{:?} at {i} in {rendered:?}", c);
+            }
+        }
     }
 }
