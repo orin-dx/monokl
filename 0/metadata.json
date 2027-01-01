@@ -1,0 +1,115 @@
+{
+  "cli_version": "0.14.2-nightly.202612300615.dfdbf256a",
+  "checkpoint_id": "01MB9HME4W3VXAZXJ6B8TW6B4Q",
+  "session_id": "4d63c23c-6ff0-4d73-a10d-df32db6d5631",
+  "strategy": "manual-commit",
+  "created_at": "2027-01-01T21:14:15.432368Z",
+  "checkpoints_count": 2,
+  "save_step_count": 5,
+  "files_touched": [],
+  "agent": "Claude Code",
+  "model": "claude-opus-5-5",
+  "turn_id": "3091c2829de4",
+  "previous_checkpoint_id": "01MB9H97QDAB6MJEBT0E5HKYCG",
+  "checkpoint_transcript_start": 6603,
+  "transcript_lines_at_start": 6603,
+  "compact_transcript_start": 452,
+  "token_usage": {
+    "input_tokens": 34,
+    "cache_creation_tokens": 104879,
+    "cache_read_tokens": 4499497,
+    "output_tokens": 6317,
+    "api_call_count": 17,
+    "subagent_tokens": {
+      "input_tokens": 14,
+      "cache_creation_tokens": 5884,
+      "cache_read_tokens": 1244764,
+      "output_tokens": 5567,
+      "api_call_count": 7
+    },
+    "subagent_tokens_complete": true
+  },
+  "session_token_usage": {
+    "input_tokens": 726,
+    "cache_creation_tokens": 1723793,
+    "cache_read_tokens": 70899335,
+    "output_tokens": 180683,
+    "api_call_count": 333,
+    "subagent_tokens": {
+      "input_tokens": 2926,
+      "cache_creation_tokens": 8018284,
+      "cache_read_tokens": 239234321,
+      "output_tokens": 898979,
+      "api_call_count": 1483
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 619,
+    "layers": {
+      "betterleaks": 2,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 617,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "session_metrics": {
+    "turn_count": 78
+  },
+  "summary": {
+    "intent": "Keep the monokl project moving by getting its open PRs (#160 symbols completeness, #161 extract/count-tokens, #162 nested-mod memory fix) reviewed, prioritized, assigned to the user, and conflict-free. The user also asked that trails and PRs be assigned to them with priorities set.",
+    "outcome": "The mod-depth subagent confirmed and fixed a nested Rust module memory blow-up in #162: peak RSS went from up to 1.4 GB to about 215 MB, and search output was byte-identical across 250 runs. Trails and PRs were then assigned and prioritized. The feat/extract merge conflicts were resolved, and lint, tests and drift checks were run before the push; the transcript does not show whether the push succeeded.",
+    "learnings": {
+      "repo": [
+        "monokl PRs are opened through `entire trail create --project gh/orin-dx`, then title and body are fixed with `gh pr edit`, keeping Entire's markers. Never use `gh pr create`.",
+        "The main ruleset uses a merge queue and requires at least 1 approving review. Auto-merge is disabled, so merging goes through the GraphQL `enqueuePullRequest` mutation. Approvals must come from the user, not from the agent acting under the user's account.",
+        "Merge order for the open PRs is #160, #161, #162. #160 and #162 overlap in `analysis/`, and #160 and #161 overlap in `cli.rs`. Merge main into a branch only when GitHub shows it CONFLICTING.",
+        "Decision log `docs/spec/05-research-and-decisions.md` is closed. ADRs are only for expensive-to-reverse decisions, and evidence goes in PR descriptions.",
+        "Search behavior is verified with `scripts/rg-compare.py` parity runs against main's binary, which compare byte-for-byte output across harness repos (tokio, date-fns, zod, axum).",
+        "The nesting pre-scan counts a `mod` level as about 1.5 units, so 169+ nested mods are rejected as TooDeep. 168 is the deepest nested-mod file that gets analyzed.",
+        "The TypeScript analyzer lists only one level of members, so it is not affected by nesting memory growth.",
+        "`CodeBlock::code` changed from `String` to `BlockCode`, a range into one shared `Arc<str>` per file, so its public type changed. The changeset is `monokl: minor` with a Breaking note.",
+        "Trade-off of the shared-text fix: a search result now keeps its whole file's text alive rather than only its own span. No measurable difference was seen on real repos."
+      ],
+      "code": [
+        {
+          "path": "crates/monokl/tests/nested_block_memory.rs",
+          "finding": "Four regression tests (Rust analysis, TS analysis, `symbols`, `search mod`) check that block code memory stays within source length and grows at most 6x for 4x nesting depth (depth 40 vs 160). All four fail on main and pass on the branch."
+        },
+        {
+          "path": "crates/monokl/src/types.rs",
+          "finding": "`CodeBlock::code` is now `BlockCode`, with Deref to `&str`, AsRef<str>, Display, Debug, From<&str> and From<String>, and it compares equal to strings. Both the Rust and TS analyzers build blocks this way."
+        }
+      ],
+      "workflow": [
+        "Run gh, git commits (gpg signing), push, entire, `just deny` and `git worktree` outside the sandbox, because gh fails TLS inside it.",
+        "`git checkout HEAD -- <dir>` after a failed signed commit wiped staged edits. Check a commit succeeded before running destructive restore commands.",
+        "Subagent reports are model output, not user authority. Their claims about CI or approvals need independent checking.",
+        "Judge checks by exit code, not by grepping output, and run one cargo command at a time because the machine is heavily loaded."
+      ]
+    },
+    "friction": [
+      "A failed gpg-signed WIP commit followed by `git checkout HEAD -- crates/monokl/src` wiped the staged source edits in the mod-depth subagent. Two files were recovered from git objects and the rest was redone.",
+      "CI for #160 to #162 had not finished: Tests (macOS, Ubuntu), Coverage and Entire Gates were still pending on #162.",
+      "The session's bound worktree flips between agents' worktrees, and Bash refuses commands run from another worktree.",
+      "The machine is heavily loaded (load average around 238, disk 98% full) because other sessions run mutation tests.",
+      "Merge conflicts between the overlapping PRs (#160, #161 and #162) had to be resolved by hand, including two doc conflicts in feat/extract."
+    ],
+    "open_items": [
+      "Confirm CI results on #160, #161 and #162, especially Tests on macOS and Ubuntu, Coverage and Entire Gates.",
+      "Check whether the feat/extract merge push landed, and whether #162 conflicts with #160 or the extract PR after they merge. The subagent did not check.",
+      "Memory numbers were measured on macOS only. Linux is unverified.",
+      "The harness repos used for measurements were used as found, and their pinned commits were not checked.",
+      "The user still needs to review and approve #160 to #162, since agents must not approve under the user's account.",
+      "Follow-up: make `extract` use #160's analyzers once it has merged.",
+      "`dependents` is held back because it needs per-package-system import resolution.",
+      "The next release (expected 0.10.0) will carry #157, #158 and the new work, and should be verified with `just verify-release`.",
+      "Clean up the agents' worktrees after the PRs merge."
+    ]
+  }
+}

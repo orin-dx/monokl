@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_012NgRbjpuyELCiwZru7gsyJ",
+  "agent_id": "a6224a20b7556e0ad",
+  "task_description": "Measure nested Rust mod blowup",
+  "token_usage": {
+    "input_tokens": 170,
+    "cache_creation_tokens": 166156,
+    "cache_read_tokens": 10873357,
+    "output_tokens": 51060,
+    "api_call_count": 85
+  },
+  "started_at": "2027-01-01T12:50:53.219704-08:00",
+  "completed_at": "2027-01-01T13:10:08.136685-08:00"
+}
