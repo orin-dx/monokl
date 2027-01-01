@@ -24,7 +24,7 @@ Out of scope: vulnerabilities in OXC or `ra_ap_syntax` themselves — report tho
 
 ## Guarantees
 
-`monokl search` reads files only under the search root, plus the `.gitignore` and `.ignore` files of its parent directories up to the git repository root; it does not follow symlinks. It never executes anything, makes no network access and writes no files. Every stage has a stated bound ([ADR 0004](docs/adr/0004-search-stays-stateless-and-every-stage-has-a-stated-bound.md)). Output is untrusted repository text, printed as written, including any secrets in it; only characters a reader cannot see or a terminal acts on are shown as `\u{XXXX}` escapes. A row's rank or `relevance` says how well it matches the query, not whether it can be trusted.
+`monokl search` reads files only under the search root, plus the `.gitignore` and `.ignore` files of its parent directories up to the git repository root; it does not follow symlinks below the search root, and counts each one it skips in the output. It never executes anything, makes no network access and writes no files. Every stage has a stated bound ([ADR 0004](docs/adr/0004-search-stays-stateless-and-every-stage-has-a-stated-bound.md)). Output is untrusted repository text, printed as written, including any secrets in it; only characters a reader cannot see or a terminal acts on are shown as `\u{XXXX}` escapes. A row's rank or `relevance` says how well it matches the query, not whether it can be trusted.
 
 ## Supported Versions
 
