@@ -10,16 +10,16 @@ use std::hash::BuildHasher;
 
 use rayon::prelude::*;
 
-pub use bm25::{round6, score};
+pub use bm25::{DocStats, round6, score};
 pub use boost::{name_match_boost, node_type_boost};
-pub use tokenize_doc::tokenize_block;
+pub use tokenize_doc::block_stats;
 
 use crate::types::{CodeBlock, RankedBlock};
 
 /// Scores each block against `query_terms` and returns them best first, with 1-based ranks.
 ///
-/// Each block comes with its document tokens, usually from [`tokenize_block`]. The corpus for BM25 is `blocks`
-/// itself: its size and average token count feed [`score`], and `df` gives each term's document frequency. A block's
+/// Each block comes with its BM25 statistics for `query_terms`, usually from [`block_stats`]. The corpus for BM25 is
+/// `blocks` itself: its size and average token count feed [`score`], and `df` gives each term's document frequency. A block's
 /// `final_score` is `round6(bm25 * name_match_boost * node_type_boost)`.
 ///
 /// The order is `final_score` descending (with `-0.0` equal to `0.0`), then ascending `file` by path components,
@@ -33,7 +33,7 @@ use crate::types::{CodeBlock, RankedBlock};
 /// use std::collections::HashMap;
 ///
 /// use camino::Utf8PathBuf;
-/// use monokl::rank::{rank_blocks, tokenize_block};
+/// use monokl::rank::{block_stats, rank_blocks};
 /// use monokl::types::{CodeBlock, SymbolKind};
 ///
 /// let block = |file: &str, code: &str| CodeBlock {
@@ -54,8 +54,8 @@ use crate::types::{CodeBlock, RankedBlock};
 /// let blocks: Vec<_> = [block("b.ts", "parseConfig()"), block("a.ts", "readFile()")]
 ///     .into_iter()
 ///     .map(|b| {
-///         let tokens = tokenize_block(&b);
-///         (b, tokens)
+///         let stats = block_stats(&b, &["config"]);
+///         (b, stats)
 ///     })
 ///     .collect();
 /// let df = HashMap::from([("config".to_string(), 1)]);
@@ -66,7 +66,7 @@ use crate::types::{CodeBlock, RankedBlock};
 /// assert_eq!(ranked[1].final_score, 0.0);
 /// ```
 pub fn rank_blocks<S: BuildHasher + Sync>(
-    blocks: Vec<(CodeBlock, Vec<String>)>,
+    blocks: Vec<(CodeBlock, DocStats)>,
     query_terms: &[&str],
     df: &HashMap<String, usize, S>,
 ) -> Vec<RankedBlock> {
@@ -75,7 +75,7 @@ pub fn rank_blocks<S: BuildHasher + Sync>(
 
 /// [`rank_blocks`] that calls `on_compare` once for every pair of blocks the sort compares, so a test can count the work.
 fn rank_counting<S: BuildHasher + Sync>(
-    blocks: Vec<(CodeBlock, Vec<String>)>,
+    blocks: Vec<(CodeBlock, DocStats)>,
     query_terms: &[&str],
     df: &HashMap<String, usize, S>,
     on_compare: &(dyn Fn() + Sync),
@@ -84,12 +84,12 @@ fn rank_counting<S: BuildHasher + Sync>(
         return Vec::new();
     }
     let corpus_size = blocks.len();
-    let total_tokens: usize = blocks.iter().map(|(_, tokens)| tokens.len()).sum();
+    let total_tokens: usize = blocks.iter().map(|(_, stats)| stats.doc_len).sum();
     let avg_doc_len = bm25::as_f64(total_tokens) / bm25::as_f64(corpus_size);
     let mut ranked: Vec<RankedBlock> = blocks
         .into_par_iter()
-        .map(|(block, doc_tokens)| {
-            let bm25_score = score(&doc_tokens, query_terms, avg_doc_len, corpus_size, df);
+        .map(|(block, stats)| {
+            let bm25_score = score(&stats, query_terms, avg_doc_len, corpus_size, df);
             let final_score =
                 round6(bm25_score * name_match_boost(&block, query_terms) * node_type_boost(block.node_kind));
             RankedBlock { block, final_score, rank: 0 }
@@ -161,6 +161,32 @@ mod tests {
         words.iter().map(ToString::to_string).collect()
     }
 
+    /// The statistics of a document with these tokens for `terms`, counted exactly and case-sensitively.
+    pub(super) fn stats(tokens: &[String], terms: &[&str]) -> DocStats {
+        let tf = terms.iter().map(|term| tokens.iter().filter(|token| token == term).count()).collect();
+        DocStats { doc_len: tokens.len(), tf }
+    }
+
+    /// [`rank_blocks`] of blocks given with their tokens.
+    pub(super) fn rank_tokens(
+        blocks: Vec<(CodeBlock, Vec<String>)>,
+        terms: &[&str],
+        df: &HashMap<String, usize>,
+    ) -> Vec<RankedBlock> {
+        rank_counting_tokens(blocks, terms, df, &|| {})
+    }
+
+    /// [`rank_counting`] of blocks given with their tokens.
+    fn rank_counting_tokens(
+        blocks: Vec<(CodeBlock, Vec<String>)>,
+        terms: &[&str],
+        df: &HashMap<String, usize>,
+        on_compare: &(dyn Fn() + Sync),
+    ) -> Vec<RankedBlock> {
+        let blocks = blocks.into_iter().map(|(block, tokens)| (block, stats(&tokens, terms))).collect();
+        rank_counting(blocks, terms, df, on_compare)
+    }
+
     /// Four times the blocks must cost a little over four times the sort comparisons (n log n): a quadratic step would
     /// cost 16 times as many. Counting them gives the same answer on every machine and load.
     #[test]
@@ -175,7 +201,7 @@ mod tests {
                 .collect();
             let df: HashMap<String, usize> = HashMap::from([("needle".to_string(), count)]);
             let compared = std::sync::atomic::AtomicUsize::new(0);
-            rank_counting(input, &["needle"], &df, &|| {
+            rank_counting_tokens(input, &["needle"], &df, &|| {
                 compared.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             });
             compared.into_inner()
@@ -196,7 +222,7 @@ mod tests {
             (b, tokens(&["foo"]))
         });
         let df: HashMap<String, usize> = HashMap::from([("foo".to_string(), 2)]);
-        let ranked = rank_blocks(input.to_vec(), &["foo"], &df);
+        let ranked = rank_tokens(input.to_vec(), &["foo"], &df);
         let order: Vec<_> = ranked.iter().map(|r| r.block.symbol_signature.as_deref()).collect();
         assert_eq!(order, signatures.map(Some));
     }
@@ -218,7 +244,7 @@ mod tests {
         let mut expected: Vec<RankedBlock> = input
             .iter()
             .map(|(block, doc)| {
-                let bm25_score = score(doc, &["foo"], avg_doc_len, input.len(), &df);
+                let bm25_score = score(&stats(doc, &["foo"]), &["foo"], avg_doc_len, input.len(), &df);
                 let final_score =
                     round6(bm25_score * name_match_boost(block, &["foo"]) * node_type_boost(block.node_kind));
                 RankedBlock { block: block.clone(), final_score, rank: 0 }
@@ -230,7 +256,7 @@ mod tests {
         }
 
         let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
-        let ranked = pool.install(|| rank_blocks(input, &["foo"], &df));
+        let ranked = pool.install(|| rank_tokens(input, &["foo"], &df));
 
         let describe = |ranked: &[RankedBlock]| -> Vec<(Option<String>, f64, usize)> {
             ranked.iter().map(|r| (r.block.symbol_signature.clone(), r.final_score, r.rank)).collect()
@@ -288,12 +314,12 @@ mod tests {
 
     #[test]
     fn rank_blocks_of_no_blocks_is_empty() {
-        assert_eq!(positions(&rank_blocks(Vec::new(), &["user"], &scored_df())), []);
+        assert_eq!(positions(&rank_tokens(Vec::new(), &["user"], &scored_df())), []);
     }
 
     #[test]
     fn rank_blocks_orders_by_score_and_a_block_matching_no_term_scores_zero() {
-        let ranked = rank_blocks(scored_corpus(), &["user", "name"], &scored_df());
+        let ranked = rank_tokens(scored_corpus(), &["user", "name"], &scored_df());
         let order: Vec<_> = ranked.iter().map(|r| (r.block.file.as_str(), r.rank)).collect();
         assert_eq!(order, [("a.ts", 1), ("b.ts", 2), ("c.ts", 3)]);
         let scores: Vec<_> = ranked.iter().map(|r| r.final_score).collect();
@@ -309,7 +335,7 @@ mod tests {
             (block("a.ts", 1, 5, SymbolKind::Enum, vec![]), tokens(&["user"])),
             (block("a.ts", 1, 5, SymbolKind::Interface, vec![]), tokens(&["user"])),
         ];
-        let ranked = rank_blocks(blocks, &["user"], &scored_df());
+        let ranked = rank_tokens(blocks, &["user"], &scored_df());
         let kinds: Vec<_> = ranked.iter().map(|r| r.block.node_kind).collect();
         assert_eq!(kinds, [SymbolKind::Interface, SymbolKind::Enum]);
         assert!(ranked[0].final_score > ranked[1].final_score);
@@ -340,7 +366,7 @@ mod tests {
 
     #[test]
     fn rank_blocks_keeps_each_block_with_its_own_tokens() {
-        let ranked = rank_blocks(scored_corpus(), &["user", "name"], &scored_df());
+        let ranked = rank_tokens(scored_corpus(), &["user", "name"], &scored_df());
         let kinds: Vec<_> = ranked.iter().map(|r| (r.block.file.as_str(), r.block.node_kind)).collect();
         assert_eq!(kinds, [("a.ts", SymbolKind::Function), ("b.ts", SymbolKind::Class), ("c.ts", SymbolKind::Other)]);
     }
@@ -350,7 +376,7 @@ mod tests {
         let tied = |file, start, end| (block(file, start, end, SymbolKind::Function, vec![]), tokens(&["other"]));
         let blocks =
             vec![tied("b.ts", 5, 9), tied("a.ts", 10, 12), tied("a.ts", 1, 20), tied("a.ts", 5, 9), tied("a.ts", 1, 3)];
-        let ranked = rank_blocks(blocks, &["user"], &scored_df());
+        let ranked = rank_tokens(blocks, &["user"], &scored_df());
         assert_eq!(
             positions(&ranked),
             [
@@ -373,7 +399,7 @@ mod tests {
             unscored("a.ts", 5, 9, SymbolKind::Function, "b()"),
             unscored("a.ts", 5, 9, SymbolKind::Function, "a()"),
         ];
-        let expected = sort_keys(&rank_blocks(blocks.clone(), &["user"], &scored_df()));
+        let expected = sort_keys(&rank_tokens(blocks.clone(), &["user"], &scored_df()));
         let key = |file: &str, start, end, kind, code: &str, rank| {
             (file.to_string(), start, end, kind, code.to_string(), 0.0, rank)
         };
@@ -391,7 +417,7 @@ mod tests {
 
         let mut seen = 0;
         for_each_permutation(&mut blocks.clone(), 0, &mut |permuted| {
-            assert_eq!(sort_keys(&rank_blocks(permuted.to_vec(), &["user"], &scored_df())), expected);
+            assert_eq!(sort_keys(&rank_tokens(permuted.to_vec(), &["user"], &scored_df())), expected);
             seen += 1;
         });
         assert_eq!(seen, 720);
@@ -405,7 +431,7 @@ mod tests {
             unscored("a.ts", 1, 5, SymbolKind::Function, ""),
         ];
         assert_eq!(
-            positions(&rank_blocks(blocks, &["user"], &scored_df())),
+            positions(&rank_tokens(blocks, &["user"], &scored_df())),
             [
                 ("a.ts".to_string(), 1, 5, 0.0, 1),
                 ("a.ts".to_string(), 9, 9, 0.0, 2),
@@ -422,7 +448,7 @@ mod tests {
         #[case] second: SymbolKind,
     ) {
         let blocks = vec![unscored("a.ts", 1, 5, first, ""), unscored("a.ts", 1, 5, second, "")];
-        let kinds: Vec<_> = rank_blocks(blocks, &["user"], &scored_df()).iter().map(|r| r.block.node_kind).collect();
+        let kinds: Vec<_> = rank_tokens(blocks, &["user"], &scored_df()).iter().map(|r| r.block.node_kind).collect();
         assert_eq!(kinds, [SymbolKind::Class, SymbolKind::Variable]);
     }
 
@@ -434,7 +460,7 @@ mod tests {
             unscored("a.ts", 1, 5, SymbolKind::Function, first),
             unscored("a.ts", 1, 5, SymbolKind::Function, second),
         ];
-        let code: Vec<_> = rank_blocks(blocks, &["user"], &scored_df()).iter().map(|r| r.block.code.clone()).collect();
+        let code: Vec<_> = rank_tokens(blocks, &["user"], &scored_df()).iter().map(|r| r.block.code.clone()).collect();
         assert_eq!(code, ["a()", "b()"]);
     }
 
@@ -446,7 +472,7 @@ mod tests {
             unscored("a/z.ts", 1, 1, SymbolKind::Function, ""),
         ];
         let files: Vec<_> =
-            rank_blocks(blocks, &["user"], &scored_df()).iter().map(|r| r.block.file.to_string()).collect();
+            rank_tokens(blocks, &["user"], &scored_df()).iter().map(|r| r.block.file.to_string()).collect();
         assert_eq!(files, ["a/z.ts", "a.b.ts"]);
     }
 
@@ -479,7 +505,7 @@ mod tests {
         // and the final score is round6(0.410974 * 1.0 * 1.5), the one place the composite float is the contract.
         let blocks = vec![(block("a.ts", 1, 1, SymbolKind::Function, vec![]), tokens(&["foo", "foo", "bar", "baz"]))];
         let df = HashMap::from([("foo".to_string(), 1)]);
-        let ranked = rank_blocks(blocks, &["foo"], &df);
+        let ranked = rank_tokens(blocks, &["foo"], &df);
         let scores: Vec<_> = ranked.iter().map(|r| (r.final_score, r.rank)).collect();
         assert_eq!(scores, [(0.616_461, 1)]);
     }
@@ -503,7 +529,7 @@ mod tests {
             (function("b.ts", "parseConfig", "function parseConfig() {}"), tokens(&["parse", "config"])),
         ];
         let df = HashMap::from([("parse".to_string(), 2), ("config".to_string(), 2)]);
-        let ranked = rank_blocks(blocks, &["parse", "config"], &df);
+        let ranked = rank_tokens(blocks, &["parse", "config"], &df);
         let order: Vec<_> = ranked.iter().map(|r| (r.block.file.as_str(), r.rank)).collect();
         assert_eq!(order, [("b.ts", 1), ("a.ts", 2)]);
         assert!(ranked[0].final_score > ranked[1].final_score);
@@ -530,7 +556,7 @@ mod tests {
             (block("b.ts", 1, 1, SymbolKind::Function, vec![]), tokens(&["other"])),
         ];
         let df = HashMap::from([("common".to_string(), 9)]);
-        let ranked = rank_blocks(blocks, &["common"], &df);
+        let ranked = rank_tokens(blocks, &["common"], &df);
         let scores: Vec<_> = ranked.iter().map(|r| (r.block.file.as_str(), r.final_score < 0.0)).collect();
         assert_eq!(scores, [("b.ts", false), ("a.ts", true)]);
         assert!(ranked[0].final_score.abs() < f64::EPSILON);

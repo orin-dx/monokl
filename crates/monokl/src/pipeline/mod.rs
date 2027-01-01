@@ -20,7 +20,7 @@ use crate::dedup::dedup_blocks;
 use crate::error::{MonoklError, Result};
 use crate::file_io::FileIoError;
 use crate::query::{Modifier, ParsedTerm, QueryPlan, parse};
-use crate::rank::{rank_blocks, tokenize_block};
+use crate::rank::{DocStats, block_stats, rank_blocks};
 use crate::text_search::{
     BATCH_FILES_PER_THREAD, DEFAULT_MAX_FILES, FileAccess, Incomplete, KeptText, MAX_FILE_BYTES, MAX_LINE_BYTES,
     RETAINED_SOURCE_BYTES, Retention, TextSearchOptions, TextSearchResult, files_matching, open_file,
@@ -157,8 +157,8 @@ struct Survivor<'a> {
     text: Option<Vec<u8>>,
 }
 
-/// A block annotated with its matches, and its tokens.
-type Candidate = (CodeBlock, Vec<String>);
+/// A block annotated with its matches, and its BM25 statistics for the query's terms.
+type Candidate = (CodeBlock, DocStats);
 
 /// How many files each thread analyzes per batch. The deadline is checked between batches, and a batch ends in a wait
 /// for its slowest file.
@@ -273,7 +273,11 @@ fn search_reading(
     drop(retained);
     // Files are analyzed on separate threads a batch at a time, but each result is kept in path order, so the output
     // never depends on which thread finished first. The deadline is checked between batches, never before the first.
-    let ctx = FileContext { registry, language, allow_tests, max_file_bytes: MAX_FILE_BYTES };
+    // The BM25 terms are known before any block is, so each block is counted for them as it is found and no token is
+    // kept.
+    let bm25_terms = bm25_terms(&plan);
+    let bm25_terms: Vec<&str> = bm25_terms.iter().map(String::as_str).collect();
+    let ctx = FileContext { registry, language, allow_tests, max_file_bytes: MAX_FILE_BYTES, bm25_terms: &bm25_terms };
     // Asking rayon for its width starts its pool, which a search with nothing to analyze must not do.
     let batch_size = if survivors.is_empty() { 1 } else { rayon::current_num_threads() * ANALYSIS_FILES_PER_THREAD };
     let mut candidates: Vec<Candidate> = Vec::new();
@@ -305,9 +309,7 @@ fn search_reading(
     });
     diagnostics.extend(partial);
 
-    let bm25_terms = bm25_terms(&plan);
     let df = document_frequencies(&candidates, &bm25_terms);
-    let bm25_terms: Vec<&str> = bm25_terms.iter().map(String::as_str).collect();
     let ranked = dedup_blocks(rank_blocks(candidates, &bm25_terms, &df));
 
     Ok(SearchResult { ranked, files_total: found.files_total, ceiling_hit: found.ceiling_hit, diagnostics })
@@ -417,6 +419,8 @@ struct FileContext<'a> {
     allow_tests: bool,
     /// The largest source file that is read.
     max_file_bytes: u64,
+    /// The query's BM25 terms, which each kept block is counted for.
+    bm25_terms: &'a [&'a str],
 }
 
 /// Whether a file can yield blocks: an analyzer owns it and, when `language` is set, its extension belongs to it. Text
@@ -431,7 +435,7 @@ fn retrieve_blocks(
     ctx: &FileContext<'_>,
     Survivor { path, hits, text }: Survivor<'_>,
     read: &dyn Fn(&Utf8Path) -> io::Result<Source>,
-    out: &mut Vec<(CodeBlock, Vec<String>)>,
+    out: &mut Vec<Candidate>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     let Some(analyzer) = ctx.registry.analyzer_for(path) else { return };
@@ -499,8 +503,10 @@ fn retrieve_blocks(
         }
         let annotated =
             CodeBlock { matched_lines: inside.iter().map(|hit| hit.line_number).collect(), ..(*block).clone() };
-        let tokens = tokenize_block(&annotated);
-        out.push((annotated, tokens));
+        // With no BM25 term every score is 0 whatever the length, so the block is not tokenized at all.
+        let stats =
+            if ctx.bm25_terms.is_empty() { DocStats::default() } else { block_stats(&annotated, ctx.bm25_terms) };
+        out.push((annotated, stats));
     }
 }
 
@@ -672,13 +678,13 @@ fn bm25_terms(plan: &QueryPlan) -> Vec<String> {
         .collect()
 }
 
-/// Counts, for each query term, the blocks whose tokens contain it at least once.
-fn document_frequencies(blocks: &[(CodeBlock, Vec<String>)], terms: &[String]) -> FxHashMap<String, usize> {
+/// Counts, for each query term, the blocks whose tokens contain it at least once. A term in no block is left out.
+fn document_frequencies(blocks: &[Candidate], terms: &[&str]) -> FxHashMap<String, usize> {
     let mut df = FxHashMap::default();
-    for (_, tokens) in blocks {
-        let present: FxHashSet<&str> = tokens.iter().map(String::as_str).collect();
-        for term in terms.iter().filter(|term| present.contains(term.as_str())) {
-            *df.entry(term.clone()).or_insert(0) += 1;
+    for (index, term) in terms.iter().enumerate() {
+        let count = blocks.iter().filter(|(_, stats)| stats.tf.get(index).is_some_and(|&tf| tf > 0)).count();
+        if count > 0 {
+            df.insert((*term).to_owned(), count);
         }
     }
     df
@@ -1121,10 +1127,11 @@ mod tests {
                 matched_lines: Vec::new(),
                 parent: None,
             };
-            let tokens = tokenize_block(&block);
-            (block, tokens)
+            let terms = ["user", "name", "absent"];
+            let stats = block_stats(&block, &terms);
+            (block, stats)
         });
-        let df = document_frequencies(&blocks, &["user".to_owned(), "name".to_owned(), "absent".to_owned()]);
+        let df = document_frequencies(&blocks, &["user", "name", "absent"]);
         let mut df: Vec<_> = df.into_iter().collect();
         df.sort();
         assert_eq!(df, [("name".to_owned(), 1), ("user".to_owned(), 2)]);
@@ -1732,11 +1739,40 @@ class Foo {
         drop(dir);
     }
 
+    /// A block is counted for the BM25 terms as it is found, and not tokenized at all when there are none.
+    #[rstest]
+    #[case::terms(&["alpha", "beta", "absent"], DocStats { doc_len: 3, tf: vec![2, 1, 0] })]
+    #[case::no_terms(&[], DocStats::default())]
+    fn a_kept_block_carries_its_counts_for_the_bm25_terms(#[case] terms: &[&str], #[case] expected: DocStats) {
+        let registry = whole_file_registry();
+        let ctx = FileContext {
+            registry: &registry,
+            language: None,
+            allow_tests: false,
+            max_file_bytes: MAX_FILE_BYTES,
+            bm25_terms: terms,
+        };
+        let hits =
+            [LineHit { line_number: 1, text: "alpha".to_owned(), match_starts: std::iter::once(0..1).collect() }];
+        let (mut out, mut diagnostics) = (Vec::new(), Vec::new());
+        let text = Some(b"alpha beta alpha\n".to_vec());
+        let file = Survivor { path: Utf8Path::new("/r/a.ts"), hits: &hits, text };
+        retrieve_blocks(&ctx, file, &read_source, &mut out, &mut diagnostics);
+        let stats: Vec<&DocStats> = out.iter().map(|(_, stats)| stats).collect();
+        assert_eq!(stats, [&expected]);
+        assert_eq!(summary(&diagnostics), []);
+    }
+
     #[test]
     fn source_read_failure_skips_the_file_with_a_diagnostic() {
         let registry = whole_file_registry();
-        let ctx =
-            FileContext { registry: &registry, language: None, allow_tests: false, max_file_bytes: MAX_FILE_BYTES };
+        let ctx = FileContext {
+            registry: &registry,
+            language: None,
+            allow_tests: false,
+            max_file_bytes: MAX_FILE_BYTES,
+            bm25_terms: &[],
+        };
         let hits =
             [LineHit { line_number: 1, text: "alpha".to_owned(), match_starts: std::iter::once(0..1).collect() }];
         let (mut out, mut diagnostics) = (Vec::new(), Vec::new());
@@ -1753,8 +1789,13 @@ class Foo {
     #[test]
     fn hits_on_lines_the_file_no_longer_has_are_counted_in_a_warning() {
         let registry = whole_file_registry();
-        let ctx =
-            FileContext { registry: &registry, language: None, allow_tests: false, max_file_bytes: MAX_FILE_BYTES };
+        let ctx = FileContext {
+            registry: &registry,
+            language: None,
+            allow_tests: false,
+            max_file_bytes: MAX_FILE_BYTES,
+            bm25_terms: &[],
+        };
         let hit = |line_number| LineHit {
             line_number,
             text: "alpha".to_owned(),
@@ -2136,8 +2177,13 @@ class Foo {
         let (_dir, root) = tree(&[("a.ts", "alpha\n")]);
         let path = root.join("a.ts");
         let registry = whole_file_registry();
-        let ctx =
-            |max_file_bytes| FileContext { registry: &registry, language: None, allow_tests: false, max_file_bytes };
+        let ctx = |max_file_bytes| FileContext {
+            registry: &registry,
+            language: None,
+            allow_tests: false,
+            max_file_bytes,
+            bm25_terms: &[],
+        };
         let hits =
             [LineHit { line_number: 1, text: "alpha".to_owned(), match_starts: std::iter::once(0..1).collect() }];
         let never_read = |_: &Utf8Path| -> io::Result<Source> { panic!("an oversize file must not be read") };

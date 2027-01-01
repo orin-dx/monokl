@@ -1,6 +1,7 @@
 use camino::Utf8PathBuf;
 use proptest::prelude::*;
 
+use super::tests::rank_tokens as rank_blocks;
 use super::*;
 use crate::types::SymbolKind;
 
