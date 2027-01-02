@@ -1,0 +1,17 @@
+{
+  "tool_use_id": "toolu_01Tr2P67mwZbMYzEigbsAxMD",
+  "agent_id": "a4548c7bdbcd14185",
+  "task_description": "File-level ranking signal",
+  "files": [
+    "crates/monokl/src/rank/mod.rs"
+  ],
+  "token_usage": {
+    "input_tokens": 118,
+    "cache_creation_tokens": 526719,
+    "cache_read_tokens": 6169744,
+    "output_tokens": 27848,
+    "api_call_count": 58
+  },
+  "started_at": "2027-01-01T18:26:45.559652-08:00",
+  "completed_at": "2027-01-01T18:39:09.90402-08:00"
+}

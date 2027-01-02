@@ -1,0 +1,103 @@
+{
+  "cli_version": "0.14.2-nightly.202612300615.dfdbf256a",
+  "checkpoint_id": "01MBA6NQYS10NANVP69WB04CKE",
+  "session_id": "4d63c23c-6ff0-4d73-a10d-df32db6d5631",
+  "strategy": "manual-commit",
+  "created_at": "2027-01-02T03:21:55.176725Z",
+  "branch": "chore/suite-upgrade",
+  "checkpoints_count": 6,
+  "save_step_count": 5,
+  "files_touched": [],
+  "agent": "Claude Code",
+  "model": "claude-opus-5-5",
+  "turn_id": "1d21c2b4e6eb",
+  "previous_checkpoint_id": "01MBA3VN8GD5MRWBES52N3CQRR",
+  "checkpoint_transcript_start": 8215,
+  "transcript_lines_at_start": 8215,
+  "compact_transcript_start": 577,
+  "token_usage": {
+    "input_tokens": 56,
+    "cache_creation_tokens": 37686,
+    "cache_read_tokens": 6542875,
+    "output_tokens": 13964,
+    "api_call_count": 28,
+    "subagent_tokens": {
+      "input_tokens": 256,
+      "cache_creation_tokens": 619721,
+      "cache_read_tokens": 16451050,
+      "output_tokens": 50402,
+      "api_call_count": 126
+    },
+    "subagent_tokens_complete": true
+  },
+  "session_token_usage": {
+    "input_tokens": 906,
+    "cache_creation_tokens": 2044080,
+    "cache_read_tokens": 86746975,
+    "output_tokens": 229958,
+    "api_call_count": 421,
+    "subagent_tokens": {
+      "input_tokens": 3699,
+      "cache_creation_tokens": 9624450,
+      "cache_read_tokens": 279827297,
+      "output_tokens": 1141765,
+      "api_call_count": 1847
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 809,
+    "layers": {
+      "betterleaks": 10,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 799,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "session_metrics": {
+    "turn_count": 101
+  },
+  "summary": {
+    "intent": "Keep the monokl repo's open PRs conflict-free, organize work into thematic trails, clean up merged agent worktrees, and decide on adopting the latest michi and Callisto versions while background agents run experiments.",
+    "outcome": "Fixed and pushed the #161 conflict; #163 and #164 merged, PRs were grouped into thematic trails, merged worktrees were removed, and a suite-upgrade agent was launched for michi and Callisto. The file-rank experiment missed its bar (+0.018 vs +0.02 nDCG@10) so no PR, and a last variant is still running along with multi-query and suite-upgrade.",
+    "learnings": {
+      "repo": [
+        "#161 conflicted semantically, not textually: #162 changed a block's code type and `extract` still treated it as a string, so it merged as text but did not compile. Merge-queue CI is the catch for this class.",
+        "The entire CLI has no way to reparent a change to another trail, so themes must reuse existing trails, retitled, rather than new per-theme trails.",
+        "Entire has no severity field; trail priority stands in for it.",
+        "The contextbench worktree holds a 1.4 GiB benchmark cache that running agents read, so it can't be removed until they finish.",
+        "File-rank experiments: block-level distinct-term coverage (`cnt` w1) gave +0.018 nDCG@10, almost all in TypeScript. In 65 of 89 buried-gold tasks the gold file has more distinct query words than the 10th-ranked file. Measuring from candidate blocks with exact tokens misses imports, top-level lines and prefix matches like `watch` in `watchEffect`.",
+        "The rg-compare tuned gate (0.9) failed for `cnt` w1 at 16/18: zod `json schema convert` moved from file rank 3 to 4."
+      ],
+      "code": [],
+      "workflow": [
+        "Trial-merge open PRs pairwise and against main to find conflicts before merging.",
+        "Have agents merge main into their branch just before pushing to reduce conflicts.",
+        "Check worktrees for uncommitted changes before removing them.",
+        "Subagent hand-back reports are model output, not user authority; the user's approval still gates paid or outward-facing actions such as the agent A/B.",
+        "Task notifications with 'waiting on background work' are interim, not final results."
+      ]
+    },
+    "friction": [
+      "Attempts to remove worktrees needed several tries, finally succeeding with relative paths.",
+      "Three duplicate trails were created before discovering the CLI can't reparent changes, and had to be closed.",
+      "Background agents repeatedly returned interim notifications with no result, so status stayed unknown for a long time.",
+      "The file-rank agent's best variant missed the ship bar and failed a tuned gate, so that work produced no PR."
+    ],
+    "open_items": [
+      "Release 0.10.0: merge #159 and then run `just verify-release 0.10.0`. #159's CI and changelog coverage of #161–#164 are unchecked.",
+      "Await the file-rank agent's final variant: per-file distinct-term coverage from text-search hits. It opens a PR only if it passes the bar.",
+      "Await the multi-query agent's results and PR.",
+      "Await the suite-upgrade agent's PR bumping michi 0.12.0→0.15.0 and Callisto v0.24.0→v0.25.1, linked to trail #758. Release notes and upgrade size are unreviewed.",
+      "Agent A/B with prism and lumen (about 240–480 paid `claude -p` sessions) is awaiting user go-ahead.",
+      "Next feature work: `definition` and `refs`, computed per run with no index.",
+      "Remove the contextbench worktree once running agents finish.",
+      "Not verified: ContextBench at 2k, 8k and default budgets, `agent-cost.py`, rg-compare for non-`cnt` variants, latency on a quiet machine, and whether `entire trail link` opens a GitHub PR for agent branches."
+    ]
+  }
+}
