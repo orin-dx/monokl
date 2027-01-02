@@ -19,13 +19,16 @@ use crate::budget::{Budget, apply_budget, page_len, tokens_in_bytes};
 use crate::error::MonoklError;
 use crate::file_io::FileIoError;
 use crate::output::agent::{
-    DEFAULT_SNIPPET_LINES, MAX_EXTRACT_ROWS, MAX_ROWS, MAX_SNIPPET_LINES, MAX_SYMBOL_ROWS, SearchView, SymbolsPage,
-    ToDomainError, extract_row_texts, render_extract, render_search, render_symbols, render_token_counts,
-    search_row_texts, symbol_row_texts,
+    DEFAULT_SNIPPET_LINES, MAX_DEFINITION_ROWS, MAX_EXTRACT_ROWS, MAX_REF_ROWS, MAX_ROWS, MAX_SNIPPET_LINES,
+    MAX_SYMBOL_ROWS, RefsPage, SearchView, SymbolsPage, ToDomainError, definition_row_texts, extract_row_texts,
+    ref_row_texts, render_definition, render_error_with_diagnostics, render_extract, render_refs, render_search,
+    render_symbols, render_token_counts, search_row_texts, symbol_row_texts,
 };
-use crate::pipeline::{ExtractTarget, SearchRequest, SymbolsRequest, extract, search_with_timeout, symbols};
+use crate::pipeline::{
+    ExtractTarget, NameRequest, SearchRequest, SymbolsRequest, definition, extract, refs, search_with_timeout, symbols,
+};
 use crate::text_search::DEFAULT_MAX_FILES;
-use crate::types::{BlockTarget, CodeBlock, Diagnostic, DiagnosticKind};
+use crate::types::{BlockTarget, CodeBlock, Diagnostic, DiagnosticKind, NameLookup};
 
 /// AST-aware code search for coding agents.
 #[derive(Debug, Parser)]
@@ -48,6 +51,10 @@ enum Command {
     /// Prints the file rules of every language as JSON, for the scripts that compare monokl with ripgrep.
     #[command(hide = true)]
     LanguageRules,
+    /// Lists the blocks that declare a name under the paths, matched by name: where, what kind and the signature.
+    Definition(DefinitionArgs),
+    /// Lists the lines that use a name as an identifier under the paths, by the block they are in; matched by name.
+    Refs(RefsArgs),
 }
 
 #[derive(Debug, Args)]
@@ -135,6 +142,84 @@ struct CountTokensArgs {
     stdin: bool,
 }
 
+#[derive(Debug, Args)]
+struct DefinitionArgs {
+    /// The name as declared, case-sensitive: `mergeConfig`, `Cart`, or a Rust impl's name such as `Display for Cart`.
+    #[arg(value_parser = parse_name)]
+    name: String,
+    #[command(flatten)]
+    lookup: LookupArgs,
+}
+
+#[derive(Debug, Args)]
+struct RefsArgs {
+    /// The identifier, case-sensitive: `mergeConfig`, `Cart`, `$store`.
+    #[arg(value_parser = parse_identifier)]
+    name: String,
+    #[command(flatten)]
+    lookup: LookupArgs,
+}
+
+/// Where `definition` and `refs` look, and how much they print.
+#[derive(Debug, Args)]
+struct LookupArgs {
+    /// Directories to search and files to read.
+    #[arg(default_value = ".")]
+    paths: Vec<Utf8PathBuf>,
+    /// Reads test files too, and test code inside files: Rust items under `#[cfg(test)]` or `#[test]`.
+    #[arg(long)]
+    tests: bool,
+    /// Reads hidden files and files that .gitignore or .ignore (in the path or its parents) would exclude.
+    #[arg(long)]
+    no_ignore: bool,
+    /// Reads only this language: typescript, javascript or rust.
+    #[arg(long, value_enum)]
+    language: Option<Language>,
+    /// Skips this many rows and prints the next page.
+    #[arg(long, value_name = "N", default_value_t = 0)]
+    offset: usize,
+    /// The most estimated tokens (one per three bytes) across the printed rows.
+    #[arg(long, default_value_t = Budget::default().max_tokens)]
+    max_tokens: usize,
+    /// Stops after this many seconds and prints what was found so far, marked as a partial result. 0 means no limit.
+    #[arg(long, value_name = "SECONDS", default_value = "30", value_parser = parse_timeout)]
+    timeout: f64,
+}
+
+impl LookupArgs {
+    fn request<'a>(&'a self, name: &'a str) -> NameRequest<'a> {
+        NameRequest {
+            name,
+            paths: &self.paths,
+            allow_tests: self.tests,
+            respect_ignore_files: !self.no_ignore,
+            language: self.language,
+        }
+    }
+
+    /// The deadline `--timeout` asks for; `0` asks for none.
+    fn timeout(&self) -> Option<Duration> {
+        Duration::try_from_secs_f64(self.timeout).ok().filter(|_| self.timeout > 0.0)
+    }
+}
+
+/// Reads an identifier to look up: letters, digits, `_` and `$`, not starting with a digit.
+fn parse_identifier(text: &str) -> Result<String, String> {
+    let word = |ch: char| ch.is_alphanumeric() || ch == '_' || ch == '$';
+    match text.chars().next() {
+        None => Err("the name is empty".to_owned()),
+        Some(first) if first.is_numeric() || !text.chars().all(word) => {
+            Err(format!("`{text}` is not an identifier: use letters, digits, `_` and `$`, not starting with a digit"))
+        }
+        Some(_) => Ok(text.to_owned()),
+    }
+}
+
+/// Reads a name to look up: anything but empty or blank.
+fn parse_name(text: &str) -> Result<String, String> {
+    if text.trim().is_empty() { Err("the name is empty".to_owned()) } else { Ok(text.to_owned()) }
+}
+
 /// Reads an extract target: `FILE:NAME`, or `FILE:LINE` when everything after the first `:` is digits.
 fn parse_target(text: &str) -> Result<ExtractTarget, String> {
     let shape = || format!("`{text}` is not FILE:NAME or FILE:LINE");
@@ -175,9 +260,9 @@ fn parse_snippet_lines(text: &str) -> Result<usize, String> {
     }
 }
 
-/// How long past its `--timeout` a search may run before [`run_process`] ends it. The search checks its deadline only
-/// between files and between batches, so a parse, an ignore file being compiled or an open that does not return can
-/// hold it past the deadline, and only ending the process stops work inside a dependency.
+/// How long past its `--timeout` a search, `definition` or `refs` may run before [`run_process`] ends it. Each checks its
+/// deadline only between files and between batches, so a parse, an ignore file being compiled or an open that does not
+/// return can hold it past the deadline, and only ending the process stops work inside a dependency.
 pub const HARD_STOP_GRACE: Duration = Duration::from_secs(5);
 
 /// Runs the command line with `args`, writing results to `out` and errors to `err`.
@@ -194,8 +279,8 @@ where
 
 /// [`run`] for the `monokl` process: the arguments it was started with, on stdout and stderr.
 ///
-/// A search still running [`HARD_STOP_GRACE`] after its `--timeout` ends the process: it prints a search with no rows and
-/// one `partial result` warning that says so, and exits 0 as an expired search does. Nothing is printed twice: whichever
+/// A search, `definition` or `refs` still running [`HARD_STOP_GRACE`] after its `--timeout` ends the process: it prints
+/// its output with no rows and one `partial result` warning that says so, and exits 0 as an expired one does. Nothing is printed twice: whichever
 /// of the search and the stop comes first prints, and the other does not. If the thread that would stop it cannot start,
 /// the search runs without it.
 #[must_use = "the exit code reports whether the command succeeded"]
@@ -220,18 +305,9 @@ where
     };
     match cli.command {
         Command::Search(args) => {
-            let watchdog = hard_stop.then(|| arm_hard_stop(&args)).flatten();
-            let result = run_search(&args);
-            if watchdog.is_some_and(|watchdog| !watchdog.claim()) {
-                // The watchdog is printing and ends the process.
-                loop {
-                    std::thread::park();
-                }
-            }
-            match result {
-                Ok(text) => exit_code(writeln!(out, "{text}"), ExitCode::SUCCESS),
-                Err(text) => exit_code(writeln!(err, "{text}"), ExitCode::FAILURE),
-            }
+            let stop =
+                || arm_hard_stop(timeout(&args), "search", |diagnostics| render_diagnostics_only(&args, diagnostics));
+            print_result(hard_stop.then(stop).flatten(), run_search(&args), out, err)
         }
         Command::Symbols(args) => match run_symbols(&args) {
             Ok(text) => exit_code(writeln!(out, "{text}"), ExitCode::SUCCESS),
@@ -246,6 +322,36 @@ where
             Err(text) => exit_code(writeln!(err, "{text}"), ExitCode::FAILURE),
         },
         Command::LanguageRules => exit_code(writeln!(out, "{}", language_rules_json()), ExitCode::SUCCESS),
+        Command::Definition(args) => {
+            let stop = || {
+                arm_hard_stop(args.lookup.timeout(), "lookup", |diagnostics| definition_stopped(&args, &diagnostics))
+            };
+            print_result(hard_stop.then(stop).flatten(), run_definition(&args), out, err)
+        }
+        Command::Refs(args) => {
+            let stop =
+                || arm_hard_stop(args.lookup.timeout(), "lookup", |diagnostics| refs_stopped(&args, &diagnostics));
+            print_result(hard_stop.then(stop).flatten(), run_refs(&args), out, err)
+        }
+    }
+}
+
+/// Prints a command's `result`, unless its `watchdog` already stopped it: then this thread waits for the watchdog,
+/// which is printing and ends the process.
+fn print_result(
+    watchdog: Option<Watchdog>,
+    result: Result<String, String>,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> ExitCode {
+    if watchdog.is_some_and(|watchdog| !watchdog.claim()) {
+        loop {
+            std::thread::park();
+        }
+    }
+    match result {
+        Ok(text) => exit_code(writeln!(out, "{text}"), ExitCode::SUCCESS),
+        Err(text) => exit_code(writeln!(err, "{text}"), ExitCode::FAILURE),
     }
 }
 
@@ -299,6 +405,17 @@ fn symbols_registry() -> AnalyzerRegistry {
         Arc::new(crate::analysis::ts::TsAnalyzer::every_declaration()),
         #[cfg(feature = "lang-rust")]
         Arc::new(crate::analysis::rust::RustAnalyzer::every_declaration()),
+    ];
+    AnalyzerRegistry::new(analyzers)
+}
+
+/// The analyzers `refs` uses: those of `symbols`, also recording where `name` is used as an identifier.
+fn refs_registry(name: &str) -> AnalyzerRegistry {
+    let analyzers: Vec<Arc<dyn crate::analysis::LanguageAnalyzer>> = vec![
+        #[cfg(feature = "lang-ts")]
+        Arc::new(crate::analysis::ts::TsAnalyzer::every_declaration().with_occurrences_of(name)),
+        #[cfg(feature = "lang-rust")]
+        Arc::new(crate::analysis::rust::RustAnalyzer::every_declaration().with_occurrences_of(name)),
     ];
     AnalyzerRegistry::new(analyzers)
 }
@@ -361,6 +478,68 @@ fn run_extract(args: &ExtractArgs) -> Result<String, String> {
     Ok(render_extract(&SymbolsPage { rows, total: blocks.len(), offset: args.offset, diagnostics: &diagnostics }))
 }
 
+/// Prints the blocks that declare the name, or a `not_found` error when a lookup that read every file it meant to found
+/// none; a partial lookup prints its empty page with the warning instead, since the declaration may be in what it missed.
+fn run_definition(args: &DefinitionArgs) -> Result<String, String> {
+    let request = args.lookup.request(&args.name);
+    let result = definition(&symbols_registry(), &request, args.lookup.timeout()).map_err(|e| error_text(&e))?;
+    let mut blocks = result.definitions;
+    let mut diagnostics = result.diagnostics;
+    relativize_all(blocks.iter_mut(), &mut diagnostics);
+    if blocks.is_empty() && !result.partial {
+        let error = MonoklError::NameNotFound {
+            name: args.name.clone(),
+            lookup: NameLookup::Declaration,
+            files_mentioning: result.files_mentioning,
+        };
+        return Err(render_error_with_diagnostics(&error, &diagnostics));
+    }
+    let texts = definition_row_texts(&blocks);
+    let start = args.lookup.offset.min(blocks.len());
+    let page = texts.get(start..).unwrap_or_default();
+    let shown = page_len(page, MAX_DEFINITION_ROWS, args.lookup.max_tokens);
+    let rows = blocks.get(start..start + shown).unwrap_or_default();
+    let page = SymbolsPage { rows, total: blocks.len(), offset: args.lookup.offset, diagnostics: &diagnostics };
+    Ok(render_definition(&page, &args.name))
+}
+
+/// Prints the lines that use the name, or a `not_found` error when a lookup that read every file it meant to found
+/// none, in test code either; a partial lookup prints its empty page with the warning instead.
+fn run_refs(args: &RefsArgs) -> Result<String, String> {
+    let request = args.lookup.request(&args.name);
+    let registry = refs_registry(&args.name);
+    let result = refs(&registry, &request, args.lookup.timeout()).map_err(|e| error_text(&e))?;
+    let mut references = result.refs;
+    let mut diagnostics = result.diagnostics;
+    relativize_all(std::iter::empty(), &mut diagnostics);
+    if let Some(cwd) = std::env::current_dir().ok().and_then(|dir| Utf8PathBuf::from_path_buf(dir).ok()) {
+        for reference in &mut references {
+            relativize(&mut reference.file, &cwd);
+        }
+    }
+    if references.is_empty() && !result.partial && result.test_refs_left_out == 0 {
+        let error = MonoklError::NameNotFound {
+            name: args.name.clone(),
+            lookup: NameLookup::Identifier,
+            files_mentioning: result.files_mentioning,
+        };
+        return Err(render_error_with_diagnostics(&error, &diagnostics));
+    }
+    let texts = ref_row_texts(&references);
+    let start = args.lookup.offset.min(references.len());
+    let page = texts.get(start..).unwrap_or_default();
+    let shown = page_len(page, MAX_REF_ROWS, args.lookup.max_tokens);
+    let rows = references.get(start..start + shown).unwrap_or_default();
+    Ok(render_refs(&RefsPage {
+        name: &args.name,
+        rows,
+        total: references.len(),
+        offset: args.lookup.offset,
+        test_refs_left_out: result.test_refs_left_out,
+        diagnostics: &diagnostics,
+    }))
+}
+
 /// Counts each file by its size, so none is read, or standard input as it streams past. A file that does not exist
 /// fails the command before anything prints.
 fn run_count_tokens(args: &CountTokensArgs) -> Result<String, String> {
@@ -402,23 +581,45 @@ fn relativize_all<'a>(blocks: impl Iterator<Item = &'a mut CodeBlock>, diagnosti
     }
 }
 
-/// Starts the watchdog that ends a search [`HARD_STOP_GRACE`] after its timeout, or none when it has no timeout.
-fn arm_hard_stop(args: &SearchArgs) -> Option<Watchdog> {
-    let timeout = timeout(args)?;
+/// Starts the watchdog that ends a command [`HARD_STOP_GRACE`] after its timeout, printing what `render` makes of the
+/// stop's warning, or none when it has no timeout. `what` names the command in the warning.
+fn arm_hard_stop(
+    timeout: Option<Duration>,
+    what: &str,
+    render: impl FnOnce(Vec<Diagnostic>) -> String,
+) -> Option<Watchdog> {
+    let timeout = timeout?;
     let after = timeout.checked_add(HARD_STOP_GRACE)?;
-    let message = hard_stop_message(timeout);
-    let text = render_diagnostics_only(args, vec![Diagnostic { kind: DiagnosticKind::Warning, path: None, message }]);
+    let text = render(hard_stop_diagnostics(timeout, what));
     Watchdog::arm(after, text, std::io::stdout(), || std::process::exit(0))
 }
 
-/// The warning of a search that [`arm_hard_stop`]'s watchdog stopped.
-fn hard_stop_message(timeout: Duration) -> String {
-    format!(
-        "partial result: {} s timeout expired and the search was still running {} s later, so it was stopped and none \
+/// The one warning of a command that [`arm_hard_stop`]'s watchdog stopped.
+fn hard_stop_diagnostics(timeout: Duration, what: &str) -> Vec<Diagnostic> {
+    let message = format!(
+        "partial result: {} s timeout expired and the {what} was still running {} s later, so it was stopped and none \
          of what it found is shown; a file it was reading or parsing did not return",
         timeout.as_secs_f64(),
         HARD_STOP_GRACE.as_secs()
-    )
+    );
+    vec![Diagnostic { kind: DiagnosticKind::Warning, path: None, message }]
+}
+
+/// A `definition` page with no rows, only `diagnostics`.
+fn definition_stopped(args: &DefinitionArgs, diagnostics: &[Diagnostic]) -> String {
+    render_definition(&SymbolsPage { rows: &[], total: 0, offset: args.lookup.offset, diagnostics }, &args.name)
+}
+
+/// A `refs` page with no rows, only `diagnostics`.
+fn refs_stopped(args: &RefsArgs, diagnostics: &[Diagnostic]) -> String {
+    render_refs(&RefsPage {
+        name: &args.name,
+        rows: &[],
+        total: 0,
+        offset: args.lookup.offset,
+        test_refs_left_out: 0,
+        diagnostics,
+    })
 }
 
 /// A search's output with no rows, only `diagnostics`.
@@ -544,18 +745,48 @@ mod tests {
         let search = Cli::try_parse_from(["monokl", "search", "alpha", "--timeout", "0.5"]).unwrap().command;
         let args = match search {
             Command::Search(args) => Some(args),
-            Command::Symbols(_) | Command::Extract(_) | Command::CountTokens(_) | Command::LanguageRules => None,
+            Command::Symbols(_)
+            | Command::Extract(_)
+            | Command::CountTokens(_)
+            | Command::LanguageRules
+            | Command::Definition(_)
+            | Command::Refs(_) => None,
         }
         .unwrap();
-        let message = hard_stop_message(Duration::from_millis(500));
-        let text =
-            render_diagnostics_only(&args, vec![Diagnostic { kind: DiagnosticKind::Warning, path: None, message }]);
+        let text = render_diagnostics_only(&args, hard_stop_diagnostics(Duration::from_millis(500), "search"));
         assert_eq!(
             text,
             "search: []\ntotalCount: 0\nhelp[2]: \"partial result: 0.5 s timeout expired and the search was still running 5 s later, so it \
              was stopped and none of what it found is shown; a file it was reading or parsing did not return\",\"only \
              declarations and the members of their classes, objects, impls and traits are searched; for text in tests, \
              calls or config try rg\""
+        );
+    }
+
+    #[test]
+    fn the_hard_stop_prints_an_empty_definition_and_refs_page_marked_as_a_partial_result() {
+        let diagnostics = hard_stop_diagnostics(Duration::from_millis(500), "lookup");
+        let stopped = |argv: &[&str]| match Cli::try_parse_from(argv).unwrap().command {
+            Command::Definition(args) => definition_stopped(&args, &diagnostics),
+            Command::Refs(args) => refs_stopped(&args, &diagnostics),
+            Command::Search(_)
+            | Command::Symbols(_)
+            | Command::Extract(_)
+            | Command::CountTokens(_)
+            | Command::LanguageRules => String::new(),
+        };
+        let warning = "partial result: 0.5 s timeout expired and the lookup was still running 5 s later, so it was \
+                       stopped and none of what it found is shown; a file it was reading or parsing did not return";
+        assert_eq!(
+            stopped(&["monokl", "definition", "alpha", "--timeout", "0.5"]),
+            format!("definition: []\ntotalCount: 0\nhelp[1]: \"{warning}\"")
+        );
+        assert_eq!(
+            stopped(&["monokl", "refs", "alpha", "--timeout", "0.5"]),
+            format!(
+                "refs: []\ntotalCount: 0\nhelp[2]: \"matched by name, not resolved; uses in other blocks first, then \
+                 top-level lines, then inside `alpha` itself\",\"{warning}\""
+            )
         );
     }
 

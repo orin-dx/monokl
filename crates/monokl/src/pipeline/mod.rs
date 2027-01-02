@@ -1,4 +1,5 @@
-//! The core of `monokl search`, a query in and fully ranked and deduplicated blocks out, and of `monokl symbols`.
+//! The core of `monokl search`, a query in and fully ranked and deduplicated blocks out, and of `monokl symbols`,
+//! `monokl definition` and `monokl refs`.
 //!
 //! Nothing here caps, budgets, serializes or prints. Callers get every surviving block with the counts needed to
 //! describe what was left out, and apply their own budget.
@@ -30,10 +31,16 @@ use crate::text_search::{
 use crate::tokens::tokenize;
 use crate::types::{CodeBlock, Diagnostic, DiagnosticKind, LineHit, RankedBlock};
 
+mod definition;
 mod extract;
+mod named;
+mod refs;
 mod symbols;
 
+pub use definition::definition;
 pub use extract::{ExtractTarget, extract};
+pub use named::NameRequest;
+pub use refs::refs;
 pub use symbols::{SymbolsRequest, symbols};
 
 /// The longest query a search accepts, in bytes. A term's compiled form costs hundreds of bytes of memory per byte of
@@ -591,15 +598,7 @@ fn hit_line_starts(text: &str, hits: &[LineHit]) -> Vec<Option<usize>> {
 /// hit's starts in ascending order, so each block's hits are in line order too. Each block's `parent_index` is lower
 /// than its own position.
 fn owned_hits<'h>(blocks: &[&CodeBlock], hits: &'h [LineHit], line_starts: &[Option<usize>]) -> Vec<Vec<&'h LineHit>> {
-    let mut depth: Vec<usize> = Vec::with_capacity(blocks.len());
-    for block in blocks {
-        let level = block.parent_index.and_then(|parent| depth.get(parent).copied()).map_or(0, |parent| parent + 1);
-        depth.push(level);
-    }
-    // Entering the blocks in order of start (an outer block before the blocks it holds, even when they start at the
-    // same byte) keeps the open blocks of a sweep in a stack whose top is the innermost one.
-    let mut by_start: Vec<usize> = (0..blocks.len()).collect();
-    by_start.sort_by_key(|&index| (blocks[index].span.start, depth[index]));
+    let by_start = sweep_order(blocks);
     let mut owned: Vec<Vec<usize>> = vec![Vec::new(); blocks.len()];
     let mut credited = vec![false; hits.len()];
 
@@ -624,6 +623,40 @@ fn owned_hits<'h>(blocks: &[&CodeBlock], hits: &'h [LineHit], line_starts: &[Opt
             indices.into_iter().map(|index| &hits[index]).collect()
         })
         .collect()
+}
+
+/// The positions of `blocks` in the order a [`Sweep`] enters them: by start, an outer block before the blocks it holds
+/// even when they start at the same byte, so the open blocks of a sweep form a stack whose top is the innermost one.
+/// Each block's `parent_index` must be lower than its own position.
+fn sweep_order(blocks: &[&CodeBlock]) -> Vec<usize> {
+    let mut depth: Vec<usize> = Vec::with_capacity(blocks.len());
+    for block in blocks {
+        let level = block.parent_index.and_then(|parent| depth.get(parent).copied()).map_or(0, |parent| parent + 1);
+        depth.push(level);
+    }
+    let mut by_start: Vec<usize> = (0..blocks.len()).collect();
+    by_start.sort_by_key(|&index| (blocks[index].span.start, depth[index]));
+    by_start
+}
+
+/// The position in `blocks` of the innermost block whose span holds each of `offsets`, or `None` for an offset no block
+/// holds. `offsets` must ascend; the rules for `blocks` are those of [`owned_hits`]. One sweep, so the cost is linear in
+/// the blocks and the offsets after the sort.
+fn innermost_holders(blocks: &[&CodeBlock], offsets: &[usize]) -> Vec<Option<usize>> {
+    let by_start = sweep_order(blocks);
+    let mut owned: Vec<Vec<usize>> = vec![Vec::new(); blocks.len()];
+    let mut credited = vec![false; offsets.len()];
+    let runs = offsets.iter().enumerate().map(|(index, &at)| (index, at..at + 1));
+    Sweep::new(blocks, &by_start).credit(runs, false, &mut owned, &mut credited);
+    let mut holders = vec![None; offsets.len()];
+    for (block, indices) in owned.iter().enumerate() {
+        for &index in indices {
+            if let Some(holder) = holders.get_mut(index) {
+                *holder = Some(block);
+            }
+        }
+    }
+    holders
 }
 
 /// A left-to-right walk over a file's blocks that finds the innermost block at each offset it is asked about.
@@ -765,6 +798,7 @@ mod tests {
                 degradation: self.degradation,
                 blocks,
                 test_blocks: Vec::new(),
+                occurrences: Vec::new(),
             }))
         }
     }
@@ -867,6 +901,7 @@ mod tests {
                     degradation: None,
                     blocks: vec![block(path, &source, 1, 1)],
                     test_blocks: Vec::new(),
+                    occurrences: Vec::new(),
                 }))
             }
         }

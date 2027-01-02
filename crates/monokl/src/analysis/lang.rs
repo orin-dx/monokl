@@ -338,8 +338,13 @@ mod tests {
     }
 
     fn recorder() -> Recorder {
-        let ok =
-            FileAnalysis { had_parse_errors: false, degradation: None, blocks: Vec::new(), test_blocks: Vec::new() };
+        let ok = FileAnalysis {
+            had_parse_errors: false,
+            degradation: None,
+            blocks: Vec::new(),
+            test_blocks: Vec::new(),
+            occurrences: Vec::new(),
+        };
         Recorder { seen: Mutex::new(Vec::new()), ok: Arc::new(ok) }
     }
 

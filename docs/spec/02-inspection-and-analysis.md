@@ -977,6 +977,15 @@ Every schema is built with `serde_json::json!` macros and includes nested helper
 
 ## `mnkl refs` — Symbol-level occurrence and reference finder
 
+### Built
+
+`monokl refs NAME [PATH]...` is built for TypeScript, JavaScript and Rust, name-matched and with none of the narrowing below. The rest of this section is still the plan for what comes after it.
+
+- **Candidates.** The search's text stage finds the files whose text holds `NAME` (case-sensitive, word-bounded), under the same ignore rules, test filter, file-size cap, file ceiling and `--timeout`. Only those are analyzed, once each. No index, no cache.
+- **Occurrences.** The analyzers record them while they parse, when built `with_occurrences_of(NAME)`: OXC's AST visitor collects identifier references, bindings, identifier names, labels and JSX identifiers; the Rust analyzer collects `IDENT` tokens, macro token trees included. Comments, strings and template text never count. This replaces the per-line regex classifier and the Textual sweep: every row is a syntactic identifier, so there is no `RefCapture` and no `RefKind`; the printed line shows the role.
+- **Rows.** One per line: `file,line,block,text`, `block` being the innermost named block. Ordered uses in other blocks, then top-level lines, then lines inside the declarations of `NAME`, each by file, block and line. Paged by `--max-tokens`, no `--max-refs` cap. Test code is left out and counted without `--tests`.
+- **Not built.** `--from-file` narrowing, binding resolution, re-export following, JSON output and schemas.
+
 ### Purpose
 
 Find structural and textual candidate occurrences of a named symbol across a workspace. A capture is evidence that the spelling occurs in a relevant role; it is not proof that the occurrence binds to the requested symbol. Semantic reference resolution is deferred behind the owned-occurrence design gate below.
@@ -1069,6 +1078,16 @@ fn is_test_path(path: &Utf8Path) -> bool {
 Snippet trimmed to 120 chars.
 
 ## `mnkl definition` — Canonical declaration finder
+
+### Built
+
+`monokl definition NAME [PATH]...` is built for TypeScript, JavaScript and Rust, name-matched. The rest of this section is still the plan.
+
+- **Candidates.** As for `refs`: the text stage finds the files that hold `NAME`, and only those are analyzed, with the analyzers `symbols` uses.
+- **Definitions.** Every block whose name is `NAME`, in file and line order: a Rust struct and its `impl` both, test code only with `--tests`. Exports are not required: a declaration that is not exported is still a definition, and a re-export is not one.
+- **Rows.** `file,lineStart,lineEnd,nodeKind,parent,symbolSignature`, with a `help` line naming the `monokl extract` command for the listed blocks. Code is not printed: over ten real lookups the rows cost 167 to 1,791 bytes and the whole blocks 111 to 25,359.
+- **Not found.** No declaration is `error: not_found` (exit 1), with a hint that counts the files holding the text.
+- **Not built.** `--from-file` narrowing, the re-export chain walker, `react-hook`/`react-component` kinds, JSON output. Rust items inside a macro call (`cfg_rt! { ... }`) are not blocks, so they are not found.
 
 ### Purpose
 
