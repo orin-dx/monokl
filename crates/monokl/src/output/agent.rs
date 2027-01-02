@@ -680,7 +680,7 @@ pub fn render_token_counts(counts: &[(Option<&Utf8Path>, usize)], diagnostics: &
     let total = i64::try_from(total).unwrap_or(i64::MAX);
     michi::AgentResponse::new("tokens")
         .section(michi::Section::toon("tokens", vec!["file".to_owned(), "tokens".to_owned()], rows))
-        .section(michi::Section::kv("total", vec![michi::KvItem::new("totalTokens", michi::KvValue::Int(total))]))
+        .section(michi::Section::kv("total", vec![michi::KvItem::new("totalTokens", Value::Int(total))]))
         .hints(hints)
         .render(michi::OutputFormat::Text)
 }
@@ -1988,7 +1988,7 @@ mod error_tests {
         assert!(domain_err.hints().is_empty(), "got: {:?}", domain_err.hints());
         assert_eq!(
             domain_err.render(michi::OutputFormat::Text).lines().count(),
-            4,
+            3,
             "got: {}",
             domain_err.render(michi::OutputFormat::Text)
         );
@@ -2055,7 +2055,7 @@ mod error_tests {
         let err = MonoklError::BlockNotFound { path: Utf8PathBuf::from("src/a.rs"), target: BlockTarget::Line(line) };
         assert_eq!(
             err.to_domain_error().render(michi::OutputFormat::Text),
-            "error: not_found\nmessage: \"block_not_found: no block at line 4 in src/a.rs\"\nexit_code: 1\n\
+            "error: not_found\nmessage: \"block_not_found: no block at line 4 in src/a.rs\"\n\
              help[1]: \"list the names it declares and their lines with: monokl symbols src/a.rs --tests\""
         );
     }
@@ -2266,7 +2266,6 @@ help[2]: "1 file skipped: unreadable: a\\u{009b}31m.ts","1 invisible or control 
             r#"error: external_failure
 message: "io: failed to read dir\\u{2066}x/a.ts"
 causes[1]: boom
-exit_code: 1
 help[1]: "1 invisible or control character is shown as a \\u{XXXX} escape""#
         );
     }

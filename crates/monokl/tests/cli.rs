@@ -125,7 +125,7 @@ fn a_query_over_the_length_limit_fails_with_a_structured_error() {
     assert_eq!(stdout(&output), "");
     assert_eq!(
         stderr(&output),
-        "error: invalid_input\nmessage: \"query_too_long: query is too long: 4097 bytes > 4096\"\nexit_code: 1\n\
+        "error: invalid_input\nmessage: \"query_too_long: query is too long: 4097 bytes > 4096\"\n\
          help[1]: your query is 4097 bytes; the limit is 4096\n"
     );
 }
@@ -147,7 +147,7 @@ fn a_short_regex_that_compiles_too_large_fails_with_a_structured_error() {
     assert_eq!(
         stderr(&output),
         "error: invalid_input\nmessage: \"regex_build: regex compilation failed\"\n\
-         causes[1]: compiled regex exceeds size limit of 10485760\nexit_code: 1\n"
+         causes[1]: compiled regex exceeds size limit of 10485760\n"
     );
 }
 
@@ -1323,7 +1323,7 @@ fn symbols_of_a_missing_file_fails_with_a_not_found_error_and_prints_no_rows() {
     assert_eq!(stdout(&output), "");
     assert_eq!(
         stderr(&output),
-        "error: not_found\nmessage: \"io: failed to read src/missing.ts\"\ncauses[1]: No such file or directory (os error 2)\nexit_code: 1\n"
+        "error: not_found\nmessage: \"io: failed to read src/missing.ts\"\ncauses[1]: No such file or directory (os error 2)\n"
     );
 }
 
@@ -1524,7 +1524,7 @@ fn extract_of_a_name_or_line_that_names_no_block_fails_with_block_not_found_and_
         assert_eq!(
             stderr(&output),
             format!(
-                "error: not_found\nmessage: \"block_not_found: {message}\"\nexit_code: 1\n\
+                "error: not_found\nmessage: \"block_not_found: {message}\"\n\
                  help[1]: \"list the names it declares and their lines with: monokl symbols {path} --tests\"\n"
             ),
             "{target}"
@@ -1557,7 +1557,7 @@ fn extract_of_a_missing_file_fails_with_a_not_found_error() {
     assert_eq!(stdout(&output), "");
     assert_eq!(
         stderr(&output),
-        "error: not_found\nmessage: \"io: failed to read src/missing.ts\"\ncauses[1]: No such file or directory (os error 2)\nexit_code: 1\n"
+        "error: not_found\nmessage: \"io: failed to read src/missing.ts\"\ncauses[1]: No such file or directory (os error 2)\n"
     );
 }
 
@@ -1621,6 +1621,6 @@ fn count_tokens_of_a_missing_file_fails_with_a_not_found_error() {
     assert_eq!(stdout(&output), "");
     assert_eq!(
         stderr(&output),
-        "error: not_found\nmessage: \"io: failed to read src/missing.ts\"\ncauses[1]: No such file or directory (os error 2)\nexit_code: 1\n"
+        "error: not_found\nmessage: \"io: failed to read src/missing.ts\"\ncauses[1]: No such file or directory (os error 2)\n"
     );
 }

@@ -80,7 +80,7 @@ libc = "0.2"
 # CLI and output
 clap = { version = "4.6", features = ["derive", "env", "wrap_help"] }
 # Published as michi-core; renamed so code keeps the `michi::` path.
-michi = { package = "michi-core", version = "0.12.0" }
+michi = { package = "michi-core", version = "0.15.0" }
 
 # Dev
 proptest = "1"
