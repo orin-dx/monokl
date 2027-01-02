@@ -56,7 +56,7 @@ fn empty_block() -> CodeBlock {
         node_kind: crate::types::SymbolKind::Function,
         span: 0..0,
         parent_index: None,
-        code: String::new(),
+        code: "".into(),
         symbol_signature: None,
         signature_span: None,
         where_start: None,

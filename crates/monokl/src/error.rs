@@ -5,6 +5,7 @@
 use camino::Utf8PathBuf;
 
 use crate::file_io::FileIoError;
+use crate::types::BlockTarget;
 
 /// Errors produced by monokl.
 #[derive(Debug, thiserror::Error)]
@@ -41,6 +42,12 @@ pub enum MonoklError {
     /// A query was longer than the limit allows, in bytes.
     #[error("query is too long: {bytes} bytes > {limit}")]
     QueryTooLong { bytes: usize, limit: usize },
+
+    /// An extract target named no block of a file that was read and analyzed.
+    ///
+    /// `path` is the file as the target spelled it, not its canonical path.
+    #[error("no block {target} in {path}")]
+    BlockNotFound { path: Utf8PathBuf, target: BlockTarget },
 }
 
 /// The crate-wide result type.
@@ -94,5 +101,14 @@ mod tests {
     fn too_many_terms_display() {
         let err = MonoklError::TooManyTerms { count: 12, limit: 8 };
         assert_eq!(err.to_string(), "query has too many terms: 12 > 8");
+    }
+
+    #[test]
+    fn block_not_found_display_names_the_target_and_the_file() {
+        let named = MonoklError::BlockNotFound { path: "src/a.ts".into(), target: BlockTarget::Name("price".into()) };
+        assert_eq!(named.to_string(), "no block named `price` in src/a.ts");
+        let line = std::num::NonZeroUsize::MIN.saturating_add(6);
+        let numbered = MonoklError::BlockNotFound { path: "src/a.ts".into(), target: BlockTarget::Line(line) };
+        assert_eq!(numbered.to_string(), "no block at line 7 in src/a.ts");
     }
 }

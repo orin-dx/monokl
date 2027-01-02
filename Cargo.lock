@@ -686,12 +686,11 @@ dependencies = [
 
 [[package]]
 name = "michi-core"
-version = "0.12.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7ecd7d191f0fa7b3fb721d9d5a33178bb11efec015655829720b90a5dde8344a"
+checksum = "602a93de7321310d0d71abdeabff5592bc31e0d6ec9b75382ab95b8ec83b2d2d"
 dependencies = [
  "compact_str",
- "thiserror",
 ]
 
 [[package]]

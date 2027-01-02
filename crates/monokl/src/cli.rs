@@ -4,6 +4,7 @@
 
 use std::ffi::OsString;
 use std::io::Write;
+use std::num::NonZeroUsize;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,15 +15,17 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use crate::analysis::lang::{Language, TEST_DIRS};
 use crate::analysis::registry::AnalyzerRegistry;
-use crate::budget::{Budget, apply_budget, page_len};
+use crate::budget::{Budget, apply_budget, page_len, tokens_in_bytes};
 use crate::error::MonoklError;
+use crate::file_io::FileIoError;
 use crate::output::agent::{
-    DEFAULT_SNIPPET_LINES, MAX_ROWS, MAX_SNIPPET_LINES, MAX_SYMBOL_ROWS, SearchView, SymbolsPage, ToDomainError,
-    render_search, render_symbols, search_row_texts, symbol_row_texts,
+    DEFAULT_SNIPPET_LINES, MAX_EXTRACT_ROWS, MAX_ROWS, MAX_SNIPPET_LINES, MAX_SYMBOL_ROWS, SearchView, SymbolsPage,
+    ToDomainError, extract_row_texts, render_extract, render_search, render_symbols, render_token_counts,
+    search_row_texts, symbol_row_texts,
 };
-use crate::pipeline::{SearchRequest, SymbolsRequest, search_with_timeout, symbols};
+use crate::pipeline::{ExtractTarget, SearchRequest, SymbolsRequest, extract, search_with_timeout, symbols};
 use crate::text_search::DEFAULT_MAX_FILES;
-use crate::types::{CodeBlock, Diagnostic, DiagnosticKind};
+use crate::types::{BlockTarget, CodeBlock, Diagnostic, DiagnosticKind};
 
 /// AST-aware code search for coding agents.
 #[derive(Debug, Parser)]
@@ -38,6 +41,10 @@ enum Command {
     Search(SearchArgs),
     /// Lists the functions, classes, types and other named declarations of files, in file and line order.
     Symbols(SymbolsArgs),
+    /// Prints the whole source of blocks named by `FILE:NAME` or `FILE:LINE`, without the rest of the file.
+    Extract(ExtractArgs),
+    /// Estimates the tokens of files or standard input, one per three bytes, as `--max-tokens` counts.
+    CountTokens(CountTokensArgs),
     /// Prints the file rules of every language as JSON, for the scripts that compare monokl with ripgrep.
     #[command(hide = true)]
     LanguageRules,
@@ -62,7 +69,7 @@ struct SearchArgs {
     /// Searches only this language: typescript, javascript or rust.
     #[arg(long, value_enum)]
     language: Option<Language>,
-    /// The most results to print. It also caps the rows `--min-score` keeps, so it can cut below the first eight.
+    /// The most results to print. It also caps the rows `--min-score` keeps.
     /// A page holds at most 125000 rows, the most one response can print; `--offset` reaches the rest.
     #[arg(long, default_value_t = Budget::default().max_results)]
     max_results: usize,
@@ -73,7 +80,7 @@ struct SearchArgs {
     /// The most estimated tokens (one per three bytes) across the printed rows.
     #[arg(long, default_value_t = Budget::default().max_tokens)]
     max_tokens: usize,
-    /// Drops the rows scoring below this fraction of the top row's score, but never one of the first eight. A row's
+    /// Drops the rows scoring below this fraction of the top row's score, but never the top row. A row's
     /// `relevance` column is its percent of the top row's score, so the rows dropped are those with a `relevance` below
     /// 100 times this. 0 keeps every row up to `--max-results`; 1 keeps only the rows that tie with the top.
     #[arg(long, value_name = "FRACTION", default_value_t = Budget::default().min_score, value_parser = parse_min_score)]
@@ -101,6 +108,47 @@ struct SymbolsArgs {
     /// The most estimated tokens (one per three bytes) across the printed rows.
     #[arg(long, default_value_t = Budget::default().max_tokens)]
     max_tokens: usize,
+}
+
+#[derive(Debug, Args)]
+struct ExtractArgs {
+    /// `FILE:NAME` for every block that declares NAME, such as a struct and its impl, or `FILE:LINE` for the innermost
+    /// block holding that line, counted from 1. Test code is included. The target splits at its first `:`.
+    #[arg(required = true, value_name = "FILE:NAME|FILE:LINE", value_parser = parse_target)]
+    targets: Vec<ExtractTarget>,
+    /// Skips this many blocks and prints the next page.
+    #[arg(long, value_name = "N", default_value_t = 0)]
+    offset: usize,
+    /// The most estimated tokens (one per three bytes) across the printed rows. A block is never split: one larger
+    /// than this is printed only when this is raised.
+    #[arg(long, default_value_t = Budget::default().max_tokens)]
+    max_tokens: usize,
+}
+
+#[derive(Debug, Args)]
+struct CountTokensArgs {
+    /// The files to count, each as named. A directory or another file that is not regular is reported and skipped.
+    #[arg(required_unless_present = "stdin", conflicts_with = "stdin")]
+    files: Vec<Utf8PathBuf>,
+    /// Counts standard input instead of files.
+    #[arg(long)]
+    stdin: bool,
+}
+
+/// Reads an extract target: `FILE:NAME`, or `FILE:LINE` when everything after the first `:` is digits.
+fn parse_target(text: &str) -> Result<ExtractTarget, String> {
+    let shape = || format!("`{text}` is not FILE:NAME or FILE:LINE");
+    let (file, block) =
+        text.split_once(':').filter(|(file, block)| !file.is_empty() && !block.is_empty()).ok_or_else(shape)?;
+    let block = if block.bytes().all(|byte| byte.is_ascii_digit()) {
+        let line: usize = block.parse().map_err(|e| format!("`{block}` is not a line number: {e}"))?;
+        BlockTarget::Line(
+            NonZeroUsize::new(line).ok_or_else(|| format!("`{block}` is not a line: lines count from 1"))?,
+        )
+    } else {
+        BlockTarget::Name(block.to_owned())
+    };
+    Ok(ExtractTarget { file: Utf8PathBuf::from(file), block })
 }
 
 /// Reads `--timeout`: a non-negative number of seconds, fractions allowed.
@@ -189,6 +237,14 @@ where
             Ok(text) => exit_code(writeln!(out, "{text}"), ExitCode::SUCCESS),
             Err(text) => exit_code(writeln!(err, "{text}"), ExitCode::FAILURE),
         },
+        Command::Extract(args) => match run_extract(&args) {
+            Ok(text) => exit_code(writeln!(out, "{text}"), ExitCode::SUCCESS),
+            Err(text) => exit_code(writeln!(err, "{text}"), ExitCode::FAILURE),
+        },
+        Command::CountTokens(args) => match run_count_tokens(&args) {
+            Ok(text) => exit_code(writeln!(out, "{text}"), ExitCode::SUCCESS),
+            Err(text) => exit_code(writeln!(err, "{text}"), ExitCode::FAILURE),
+        },
         Command::LanguageRules => exit_code(writeln!(out, "{}", language_rules_json()), ExitCode::SUCCESS),
     }
 }
@@ -236,7 +292,7 @@ fn registry() -> AnalyzerRegistry {
     AnalyzerRegistry::new(analyzers)
 }
 
-/// The analyzers `symbols` lists with: they extract every named declaration, not only the blocks a search returns.
+/// The analyzers `symbols` and `extract` use: they extract every named declaration, not only the blocks a search returns.
 fn symbols_registry() -> AnalyzerRegistry {
     let analyzers: Vec<Arc<dyn crate::analysis::LanguageAnalyzer>> = vec![
         #[cfg(feature = "lang-ts")]
@@ -290,6 +346,49 @@ fn run_symbols(args: &SymbolsArgs) -> Result<String, String> {
     let shown = page_len(page, MAX_SYMBOL_ROWS, args.max_tokens);
     let rows = blocks.get(start..start + shown).unwrap_or_default();
     Ok(render_symbols(&SymbolsPage { rows, total: blocks.len(), offset: args.offset, diagnostics: &diagnostics }))
+}
+
+fn run_extract(args: &ExtractArgs) -> Result<String, String> {
+    let result = extract(&symbols_registry(), &args.targets).map_err(|e| error_text(&e))?;
+    let mut blocks = result.blocks;
+    let mut diagnostics = result.diagnostics;
+    relativize_all(blocks.iter_mut(), &mut diagnostics);
+    let texts = extract_row_texts(&blocks);
+    let start = args.offset.min(blocks.len());
+    let page = texts.get(start..).unwrap_or_default();
+    let shown = page_len(page, MAX_EXTRACT_ROWS, args.max_tokens);
+    let rows = blocks.get(start..start + shown).unwrap_or_default();
+    Ok(render_extract(&SymbolsPage { rows, total: blocks.len(), offset: args.offset, diagnostics: &diagnostics }))
+}
+
+/// Counts each file by its size, so none is read, or standard input as it streams past. A file that does not exist
+/// fails the command before anything prints.
+fn run_count_tokens(args: &CountTokensArgs) -> Result<String, String> {
+    let io_error = |path: &str, source: std::io::Error| error_text(&MonoklError::Io(FileIoError::read(path, source)));
+    if args.stdin {
+        let bytes = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink())
+            .map_err(|source| io_error("standard input", source))?;
+        return Ok(render_token_counts(&[(None, tokens_in_bytes(usize::try_from(bytes).unwrap_or(usize::MAX)))], &[]));
+    }
+    let mut counts = Vec::with_capacity(args.files.len());
+    let mut diagnostics = Vec::new();
+    for file in &args.files {
+        let metadata = std::fs::metadata(file).map_err(|source| io_error(file.as_str(), source))?;
+        // The size of anything but a regular file says nothing about what reading it yields.
+        let skip = |message: &str| Diagnostic {
+            kind: DiagnosticKind::Skipped,
+            path: Some(file.clone()),
+            message: message.to_owned(),
+        };
+        if metadata.is_dir() {
+            diagnostics.push(skip("is a directory; name the files in it"));
+        } else if !metadata.is_file() {
+            diagnostics.push(skip("not a regular file; pipe it to --stdin"));
+        } else {
+            counts.push((Some(file.as_path()), tokens_in_bytes(usize::try_from(metadata.len()).unwrap_or(usize::MAX))));
+        }
+    }
+    Ok(render_token_counts(&counts, &diagnostics))
 }
 
 /// Prints paths relative to the working directory when they are under it, so every row spends fewer tokens.
@@ -445,7 +544,7 @@ mod tests {
         let search = Cli::try_parse_from(["monokl", "search", "alpha", "--timeout", "0.5"]).unwrap().command;
         let args = match search {
             Command::Search(args) => Some(args),
-            Command::Symbols(_) | Command::LanguageRules => None,
+            Command::Symbols(_) | Command::Extract(_) | Command::CountTokens(_) | Command::LanguageRules => None,
         }
         .unwrap();
         let message = hard_stop_message(Duration::from_millis(500));
@@ -471,12 +570,70 @@ mod tests {
     #[test]
     fn help_lists_the_symbols_command_and_its_flags() {
         let (_, out, _) = run_args(&["--help"]);
-        assert!(out.contains("symbols  Lists the functions, classes, types"), "got: {out}");
+        assert!(out.contains("symbols       Lists the functions, classes, types"), "got: {out}");
         let (code, out, _) = run_args(&["symbols", "--help"]);
         assert_eq!(code, ExitCode::SUCCESS);
         for flag in ["--tests", "--offset <N>", "--max-tokens <MAX_TOKENS>", "[default: 20000]"] {
             assert!(out.contains(flag), "{flag}: {out}");
         }
+    }
+
+    #[test]
+    fn help_lists_the_extract_and_count_tokens_commands_and_their_flags() {
+        let (_, out, _) = run_args(&["--help"]);
+        assert!(
+            out.contains("extract       Prints the whole source of blocks named by `FILE:NAME` or `FILE:LINE`"),
+            "got: {out}"
+        );
+        assert!(out.contains("count-tokens  Estimates the tokens of files"), "got: {out}");
+        let (code, out, _) = run_args(&["extract", "--help"]);
+        assert_eq!(code, ExitCode::SUCCESS);
+        for flag in ["<FILE:NAME|FILE:LINE>...", "--offset <N>", "--max-tokens <MAX_TOKENS>", "[default: 20000]"] {
+            assert!(out.contains(flag), "{flag}: {out}");
+        }
+        let (code, out, _) = run_args(&["count-tokens", "--help"]);
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert!(out.contains("--stdin"), "got: {out}");
+    }
+
+    #[test]
+    fn a_target_is_a_name_or_a_line_after_the_first_colon() {
+        let target = |file: &str, block| Ok(ExtractTarget { file: Utf8PathBuf::from(file), block });
+        let name = |name: &str| BlockTarget::Name(name.to_owned());
+        let line = |line| BlockTarget::Line(NonZeroUsize::new(line).unwrap());
+        assert_eq!(parse_target("src/a.ts:price"), target("src/a.ts", name("price")));
+        assert_eq!(parse_target("src/a.ts:12"), target("src/a.ts", line(12)));
+        assert_eq!(parse_target("src/a.rs:fmt::Display for Cart"), target("src/a.rs", name("fmt::Display for Cart")));
+        assert_eq!(parse_target("src/a.ts:x1"), target("src/a.ts", name("x1")));
+    }
+
+    #[test]
+    fn a_target_without_a_file_a_block_or_a_line_from_one_is_refused_with_why() {
+        for (text, reason) in [
+            ("src/a.ts", "`src/a.ts` is not FILE:NAME or FILE:LINE"),
+            (":price", "`:price` is not FILE:NAME or FILE:LINE"),
+            ("src/a.ts:", "`src/a.ts:` is not FILE:NAME or FILE:LINE"),
+            ("src/a.ts:0", "`0` is not a line: lines count from 1"),
+            (
+                "src/a.ts:99999999999999999999",
+                "`99999999999999999999` is not a line number: number too large to fit in target type",
+            ),
+        ] {
+            assert_eq!(parse_target(text), Err(reason.to_owned()), "{text}");
+            let (code, out, err) = run_args(&["extract", text]);
+            assert_eq!((code, out.as_str()), (ExitCode::from(2), ""), "{text}");
+            assert!(err.contains(reason), "{text}: {err}");
+        }
+    }
+
+    #[test]
+    fn count_tokens_needs_files_or_stdin_but_not_both() {
+        let (code, out, err) = run_args(&["count-tokens"]);
+        assert_eq!((code, out.as_str()), (ExitCode::from(2), ""));
+        assert!(err.contains("<FILES>..."), "got: {err}");
+        let (code, out, err) = run_args(&["count-tokens", "a.ts", "--stdin"]);
+        assert_eq!((code, out.as_str()), (ExitCode::from(2), ""));
+        assert!(err.contains("cannot be used with '--stdin'"), "got: {err}");
     }
 
     #[test]

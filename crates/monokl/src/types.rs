@@ -1,5 +1,8 @@
 //! Monokl's core data types: code blocks, ranked results and diagnostics.
-use std::ops::Range;
+use std::fmt;
+use std::num::NonZeroUsize;
+use std::ops::{Deref, Range};
+use std::sync::Arc;
 
 use camino::Utf8PathBuf;
 
@@ -72,7 +75,8 @@ pub struct CodeBlock {
     /// `function mergeConfig(a, b)`, `Display for Foo` for `impl Display for Foo`. `None` for a block that declares no
     /// name, such as a re-export, an anonymous default export or a destructuring declaration.
     pub name: Option<String>,
-    pub code: String,
+    /// The text of `span`, shared with the other blocks of the file.
+    pub code: BlockCode,
     pub symbol_signature: Option<String>,
     /// The bytes of the declaration's head, which `symbol_signature` is the one-line form of: from the first byte after
     /// any decorators, attributes and doc comments (so a modifier such as `export` or `pub` is inside) through the
@@ -89,6 +93,121 @@ pub struct CodeBlock {
     pub matched_lines: Vec<usize>,
     /// The block this one is a member of, such as the class of a method; `None` for a top-level block.
     pub parent: Option<ParentContext>,
+}
+
+/// The text of a [`CodeBlock`]: a range of its file's analyzed source, which the blocks of one file share. A block holds
+/// the text of every block nested in it, so owning a copy each would cost the file's length once per level of nesting.
+///
+/// It reads as a `&str` through [`Deref`], and compares equal to any string with the same text.
+///
+/// # Examples
+///
+/// ```
+/// use std::sync::Arc;
+/// use monokl::types::BlockCode;
+///
+/// let source: Arc<str> = Arc::from("mod a { fn b() {} }");
+/// let outer = BlockCode::new(Arc::clone(&source), 0..19).ok_or("not a range of the source")?;
+/// let inner = BlockCode::new(source, 8..17).ok_or("not a range of the source")?;
+/// assert_eq!(inner, "fn b() {}");
+/// assert!(outer.contains(&*inner));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Clone, Default)]
+pub struct BlockCode {
+    source: Arc<str>,
+    range: Range<usize>,
+}
+
+impl BlockCode {
+    /// The text of `source[range]`, sharing `source`. `None` when `range` is out of bounds or splits a character.
+    #[must_use]
+    pub fn new(source: Arc<str>, range: Range<usize>) -> Option<Self> {
+        source.get(range.clone())?;
+        Some(Self { source, range })
+    }
+
+    /// The text, borrowed from the shared source.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        self.source.get(self.range.clone()).unwrap_or_default()
+    }
+}
+
+impl Deref for BlockCode {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl AsRef<str> for BlockCode {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl From<&str> for BlockCode {
+    fn from(text: &str) -> Self {
+        Self { range: 0..text.len(), source: Arc::from(text) }
+    }
+}
+
+impl From<String> for BlockCode {
+    fn from(text: String) -> Self {
+        Self { range: 0..text.len(), source: Arc::from(text) }
+    }
+}
+
+impl fmt::Debug for BlockCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.as_str(), f)
+    }
+}
+
+impl fmt::Display for BlockCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl PartialEq for BlockCode {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for BlockCode {}
+
+impl PartialEq<str> for BlockCode {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for BlockCode {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl PartialEq<String> for BlockCode {
+    fn eq(&self, other: &String) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<BlockCode> for str {
+    fn eq(&self, other: &BlockCode) -> bool {
+        self == other.as_str()
+    }
+}
+
+impl PartialEq<BlockCode> for &str {
+    fn eq(&self, other: &BlockCode) -> bool {
+        *self == other.as_str()
+    }
 }
 
 /// The symbol enclosing a [`CodeBlock`], such as the class or object literal a method block belongs to.
@@ -175,4 +294,53 @@ pub struct SymbolsResult {
     pub symbols: Vec<CodeBlock>,
     /// What was skipped or only partly understood, in file path order.
     pub diagnostics: Vec<Diagnostic>,
+}
+
+/// Which blocks of a file an extract target names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlockTarget {
+    /// Every block that declares this name, as [`CodeBlock::name`] holds it.
+    Name(String),
+    /// The innermost blocks holding this line, counted from 1: those with no other holder of the line inside them.
+    Line(NonZeroUsize),
+}
+
+impl std::fmt::Display for BlockTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Name(name) => write!(f, "named `{name}`"),
+            Self::Line(line) => write!(f, "at line {line}"),
+        }
+    }
+}
+
+/// The extract command's result: the blocks the targets name, whole and uncapped.
+#[derive(Debug, Clone)]
+pub struct ExtractResult {
+    /// Each block a target names, once however many name it, ordered by file path and then by where the block starts,
+    /// a block before the blocks inside it.
+    pub blocks: Vec<CodeBlock>,
+    /// What was skipped or only partly understood, in file path order.
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn block_code_is_none_for_a_range_outside_the_source_or_inside_a_character() {
+        let source: Arc<str> = Arc::from("é!");
+        assert_eq!(BlockCode::new(Arc::clone(&source), 0..4).map(|code| code.to_string()), None);
+        assert_eq!(BlockCode::new(Arc::clone(&source), 1..3).map(|code| code.to_string()), None);
+        assert_eq!(BlockCode::new(source, 2..3).map(|code| code.to_string()), Some("!".to_owned()));
+    }
+
+    #[test]
+    fn block_code_compares_by_text_not_by_source() {
+        let shared = BlockCode::new(Arc::from("fn a() {} fn b() {}"), 10..19).map(|code| code.to_string());
+        assert_eq!(shared.as_deref(), Some("fn b() {}"));
+        assert_eq!(BlockCode::from("fn b() {}"), BlockCode::new(Arc::from("x fn b() {}"), 2..11).unwrap_or_default());
+        assert_ne!(BlockCode::from("fn b() {}"), BlockCode::default());
+    }
 }

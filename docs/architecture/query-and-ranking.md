@@ -90,13 +90,12 @@ The snippet (`output/agent.rs`) shows the matched lines of a block, at most `--s
 
 ## Which rows are printed
 
-`budget.rs` cuts the ranked, deduplicated list in five steps, in this order. Core holds none of them; it returns every ranked block.
+`budget.rs` cuts the ranked, deduplicated list in four steps, in this order. Core holds none of them; it returns every ranked block.
 
-1. **Relevance cut** (`--min-score`, default 0.3). Keep the leading rows whose `final_score` is at least `min_score * top`, where `top` is the first row's score. The scores fall down the list, so the kept rows are a prefix. A score equal to the threshold is kept, so rows that tie with the top survive `--min-score 1`. A top score of 0 keeps every row (the threshold is 0). `--min-score 0` turns the cut off.
-2. **Floor.** The first eight rows are kept whatever their score, or all of them when there are fewer. The floor lifts the relevance cut only.
-3. **Offset** (`--offset`, default 0). Skips that many of the rows the cut kept. The cut is measured against the top row of the whole result, so it is the same whatever the offset, and a page is a slice of one deterministic ranking: pages laid end to end equal one large run. Search stays stateless (ADR 0004): every call re-runs the search, and the offset is the only cursor.
-4. **Row cap** (`--max-results`, default 20). Applies to the page and wins over the floor: `--max-results 1` prints one row.
-5. **Token cap** (`--max-tokens`, default 20,000). The longest prefix of the page whose printed rows fit; a row larger than the whole cap leaves no rows. It counts the printed rows, so it sees the snippet length, and it does not count the skipped rows.
+1. **Relevance cut** (`--min-score`, default 0.3). Keep the leading rows whose `final_score` is at least `min_score * top`, where `top` is the first row's score. The scores fall down the list, so the kept rows are a prefix. A score equal to the threshold is kept, so rows that tie with the top survive `--min-score 1`. A top score of 0 keeps every row (the threshold is 0). `--min-score 0` turns the cut off. The top row is always kept, and no other row is kept to fill the page: the rows below the cut were a fifth of the default output's bytes on the rg-compare harness and held no answer the cut had dropped.
+2. **Offset** (`--offset`, default 0). Skips that many of the rows the cut kept. The cut is measured against the top row of the whole result, so it is the same whatever the offset, and a page is a slice of one deterministic ranking: pages laid end to end equal one large run. Search stays stateless (ADR 0004): every call re-runs the search, and the offset is the only cursor.
+3. **Row cap** (`--max-results`, default 20). Applies to the page: `--max-results 1` prints one row.
+4. **Token cap** (`--max-tokens`, default 20,000). The longest prefix of the page whose printed rows fit; a row larger than the whole cap leaves no rows. It counts the printed rows, so it sees the snippet length, and it does not count the skipped rows.
 
 An empty result prints `search: []` and `totalCount: 0`, then any help lines; michi renders the one empty state. When any rule dropped rows, or the page starts after the first row, the response is truncated: `totalCount` is the number of ranked blocks and the help line is michi's `showing {returned} of {total}; {guidance}`. The guidance names `next: --offset N` while kept rows remain after the page (`N` is the offset plus the rows returned), `--min-score 0 for the N rows below relevance P` when the cut dropped rows (`P` is 100 times `--min-score`; the same offsets still apply with the cut off). `totalCount` and the `of T` in the line count every match, including the N rows below relevance `P`, so the rows reachable by `--offset` alone are `T - N`; `next:` appears only while some of them remain, so following it never reaches an empty page, and `refine with +term/-term`. An empty page that the caps caused names `--max-results N` or `--max-tokens N` instead, because an offset cannot move past a row that does not fit. An offset at or past the last kept row prints no rows, keeps `totalCount`, exits 0 and says `offset 40 is past the last of 31 rows`. The wording is the output layer's (`truncation_guidance`); core carries `total_blocks_before_truncation`, `blocks_cut_by_relevance`, `offset` and `top_score` only.
 
@@ -114,8 +113,7 @@ path order, and a `help` line says so and suggests querying identifier names.
 
 It lines up with the cut. A row is kept when `final_score >= min_score * top`, so a kept row shows at least
 `100 * min_score` (one within half a point below the line rounds onto it), and the rows the cut dropped show less,
-which is why the hint says `below relevance P`. The first 8 rows are kept whatever their score, so rows under `P`
-can be printed, and only while fewer than 8 rows reach it. `relevance` compares the rows of one query; the top score
+which is why the hint says `below relevance P`. `relevance` compares the rows of one query; the top score
 is not comparable across queries (BM25 depends on the corpus), so it is not printed. The columns are
 `file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevance`; the old `rank` was the row index and is
 gone. Why: [05 §52](../spec/05-research-and-decisions.md).

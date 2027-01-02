@@ -18,6 +18,7 @@ pub enum MonoklError {
     NonUtf8Path { path: std::path::PathBuf },
     TooManyTerms { count: usize, limit: usize },
     QueryTooLong { bytes: usize, limit: usize },
+    BlockNotFound { path: Utf8PathBuf, target: BlockTarget },
 }
 
 pub type Result<T> = std::result::Result<T, MonoklError>;
@@ -39,6 +40,7 @@ non-breaking. The CLI prints a failed search as a structured error on stderr thr
 | `NonUtf8Path` | `Utf8PathBuf::from_path_buf` fails at a canonicalization boundary | The search root's canonicalization in `pipeline`. NOT raised mid-walk — see gap 4 |
 | `TooManyTerms` | Query term count exceeds `LIMIT: usize = 64` | Query parse, `parse(&opts.query)` (01-core:831) |
 | `QueryTooLong` | Query text exceeds `MAX_QUERY_BYTES = 4096` | `pipeline::search_reading`, before the query is parsed or taken as an `--exact` literal |
+| `BlockNotFound` | An extract target's name or line matches no block of a file that was read and parsed cleanly. `path` is the file as the target spelled it. The CLI prints `not_found` and a hint naming `monokl symbols FILE --tests` | `pipeline::extract`, after the file is analyzed; a file that was skipped or did not parse cleanly gets a diagnostic instead |
 
 ## Known contract gaps — must be resolved, not ported as-is
 
@@ -109,7 +111,7 @@ silently pick one when implementing — spec@1 for this subsystem must state the
    **Partly resolved (05 §18):** `search_files` no longer drops them silently; it counts them in `TextSearchResult::non_utf8_paths`, and the search pipeline turns a non-zero count into one diagnostic.
 
 5. **Error output (07#19). Resolved:** a failed search prints one structured error through michi on stderr
-   (`error`, `message`, `causes`, `exit_code`) and exits 1; a bad command line exits 2. There is no `render_error` and no
+   (`error`, `message`, `causes`) and exits 1; a bad command line exits 2. There is no `render_error` and no
    miette. michi redacts credential-shaped text (`token=...`, `Authorization: Bearer ...`, URL userinfo) in the message and
    the causes, so a path argument that looks like one is printed with `[REDACTED]` in its place.
 

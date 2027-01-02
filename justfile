@@ -108,6 +108,12 @@ agent-cost *args:
     python3 -I scripts/test_agent_cost.py
     python3 -I scripts/agent-cost.py {{ args }}
 
+# File, block and line recall of `monokl search` against ContextBench's gold context on its TypeScript, JavaScript and Rust tasks, with an rg arm under the same token budgets. Report only. Needs network and `rg`; on demand.
+contextbench *args:
+    cargo build --release -q
+    python3 -I scripts/test_contextbench.py
+    python3 -I scripts/contextbench.py {{ args }}
+
 # Time and peak memory of `monokl search` against ripgrep on pinned repos and a stress set. Warm cache; needs network and `rg`; on demand.
 bench *args:
     cargo build --release -q

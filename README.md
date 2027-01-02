@@ -10,7 +10,7 @@
   <i>Built for AI coding agents, not humans reading a terminal.</i>
 </p>
 
-> **Status: early.** `monokl search` and `monokl symbols` work today for TypeScript, JavaScript and Rust. References, definitions and dependents are designed (see [`docs/spec/`](docs/spec/README.md)) but not built yet.
+> **Status: early.** `monokl search`, `monokl symbols`, `monokl extract` and `monokl count-tokens` work today for TypeScript, JavaScript and Rust. References, definitions and dependents are designed (see [`docs/spec/`](docs/spec/README.md)) but not built yet.
 
 ---
 
@@ -47,22 +47,16 @@ Search a directory (the default is the current one):
 
 ```
 $ monokl search "format price" src/
-search[8]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevance}:
+search[2]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevance}:
   src/utils/format.ts,1,3,function,null,"function formatCurrency(amount: number, currency: string = 'USD'): string","2: return new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(amount);",100
   src/utils/validation.ts,8,12,function,null,"function validatePrice(price: number): ValidationResult","9: if (price < 0) return { valid: false, message: 'Price cannot be negative' };\n+1 more",70
-  src/index.ts,3,3,other,null,null,"3: export { formatCurrency, truncateString } from './utils/format';",23
-  src/utils/validation.ts,14,14,typeAlias,null,null,"14: export type PriceValidator = (price: number) => ValidationResult;",18
-  src/components/Button.tsx,11,18,function,null,"function Button({ label, price, onClick, disabled }: ButtonProps)","12: const priceValid = price === undefined || validatePrice(price).valid;\n+1 more",13
-  src/hooks/useCart.ts,11,25,function,null,function useCart(),"15: const result = validatePrice(item.price);",7
-  src/hooks/useCart.ts,5,9,interface,null,null,"8: price: number;",7
-  src/components/Button.tsx,4,9,interface,null,null,"6: price?: number;",7
 totalCount: 10
-help[1]: "showing 8 of 10; --min-score 0 for the 2 rows below relevance 30, or refine with +term/-term"
+help[1]: "showing 2 of 10; --min-score 0 for the 8 rows below relevance 30, or refine with +term/-term"
 ```
 
 Each row is one match: where it is (`file`, `lineStart`, `lineEnd`), what it is (`nodeKind`: function, class, method, interface, type alias and so on), what holds it (`parent`), its signature, the lines in it that matched (`snippet`), and its `relevance`: the row's score as a whole percent of the top row's score, so the top row is 100 and a row at 50 scores half as well. Rows are in rank order, best first. When no row holds a ranked word, as for a query of only stop words such as `return` or only `regex:` terms, every row shows 100, rows are in path order and a `help` line says so. `relevance` compares the rows of one query; it is not a number to compare across queries. Output uses [TOON](https://github.com/toon-format/spec), a table format that costs fewer tokens than JSON.
 
-**How many rows.** The default output is lean. A row is kept when it scores at least 0.3 times the top row (`--min-score`), which is a `relevance` of 30, the first eight rows are always kept, and at most 20 are printed (`--max-results`), so the cap wins when it is lower than eight. When rows were cut, `totalCount` holds how many matched and the `help` line names the flag that brings them back: `showing 8 of 10; --min-score 0 for the 2 rows below relevance 30, or refine with +term/-term`. To page through rows the cap or the budget left out, add `--offset N`: it skips the first N rows of the same ranking and prints the next page under the same cut and caps, and a help line such as `showing 8 of 31; next: --offset 8, or refine with +term/-term` names the next value. To get the output of earlier versions, which printed up to 50 rows with up to three snippet lines each, run `--min-score 0 --max-results 50 --snippet-lines 3`.
+**How many rows.** The default output is lean. A row is kept when it scores at least 0.3 times the top row (`--min-score`), which is a `relevance` of 30, however few rows that leaves (the top row is always kept), and at most 20 are printed (`--max-results`). When rows were cut, `totalCount` holds how many matched and the `help` line names the flag that brings them back: `showing 2 of 10; --min-score 0 for the 8 rows below relevance 30, or refine with +term/-term`. To page through rows the cap or the budget left out, add `--offset N`: it skips the first N rows of the same ranking and prints the next page under the same cut and caps, and a help line such as `showing 8 of 31; next: --offset 8, or refine with +term/-term` names the next value. To get the output of earlier versions, which printed up to 50 rows with up to three snippet lines each, run `--min-score 0 --max-results 50 --snippet-lines 3`.
 
 A method, a constructor, or a class property holding an arrow function or a function expression gets a row of its own when it spans three lines or more and its class is declared at the top level of the file or exported. So does a method, getter, setter, or a property holding an arrow function or a function expression, of an object literal that is assigned to a top-level `const`, `let` or `var`, or is the `export default` value, also through `as`, `satisfies` or parentheses. Its `parent` is `class Foo` for a class member and `variable api` for the members of `const api = { ... }` (`other default` for `export default { ... }`), and `nodeKind` is `method`, `constructor` or `property`; `parent` is `null` on every other row. A line that matched inside a member is shown on the member's row only, and the class's or object's row appears when it has a match outside its members, such as its name. Shorter members, members of an anonymous class, of an interface, of an object literal anywhere else (inside a function, a call or `module.exports = { ... }`) and functions nested inside a member are still reached through the row that holds them.
 
@@ -91,7 +85,7 @@ truncated[1]{row,field,removed}:
 3. When `help` says `next: --offset N`, run the same query with `--offset N` for the next page. Pages of one query do not overlap.
 4. When `help` says `--min-score 0 for the N rows below relevance P`, add `--min-score 0` to see those rows too. The order and the offsets stay the same.
 5. Narrow with `+term`, `-term` or `--language`. Add `--tests` to search test files.
-6. Open the file at `lineStart`-`lineEnd` only for the row you need. `search: []` followed by `totalCount: 0` with exit 0 means nothing matched.
+6. Read only the row you need: `monokl extract FILE:LINE` with the row's `file` and `lineStart` prints that whole block (see [Reading one block](#reading-one-block)). `search: []` followed by `totalCount: 0` with exit 0 means nothing matched.
 
 ## Listing a file's symbols
 
@@ -113,6 +107,38 @@ symbols[5]{file,lineStart,lineEnd,nodeKind,parent,name,symbolSignature}:
 - **Size.** `--max-tokens N` (default 20,000) caps the printed rows. When rows are left out, `totalCount` says how many there are and a `help` line names the next `--offset N`; the last page says `last page`.
 - **Skipped files.** A directory, a file of another language and a file over 4 MiB are not read, and a `help` line names each one. A file with syntax errors is listed with what parsed and reported as degraded.
 - **Errors.** A file that does not exist fails the whole command with `error: not_found` and exit 1, before any file is read. No file at all is a usage error (exit 2).
+
+## Reading one block
+
+`monokl extract <FILE:NAME|FILE:LINE>...` prints the whole source of the blocks you name, so an agent can read one function without the rest of its file:
+
+```
+$ monokl extract src/utils/format.ts:truncateString src/utils/validation.ts:9
+extract[2]{file,lineStart,lineEnd,nodeKind,parent,name,code}:
+  src/utils/format.ts,5,8,function,null,truncateString,"export function truncateString(str: string, maxLength: number): string {\n  if (str.length <= maxLength) return str;\n  return str.slice(0, maxLength - 3) + '...';\n}"
+  src/utils/validation.ts,8,12,function,null,validatePrice,"export function validatePrice(price: number): ValidationResult {\n  if (price < 0) return { valid: false, message: 'Price cannot be negative' };\n  if (price > 1_000_000) return { valid: false, message: formatCurrency(1_000_000) + ' is the maximum' };\n  return { valid: true };\n}"
+```
+
+- **By name.** `FILE:NAME` prints every block in the file that declares `NAME`, as `monokl symbols` lists it: a Rust struct and its `impl`, or `new` in two impls, are both printed, and `parent` tells them apart.
+- **By line.** `FILE:LINE` prints the innermost block that holds the line, counted from 1: a line inside a method prints the method, not its class. Take the line from a `monokl search` row.
+- **What prints.** `code` is the block's exact text from the file, with line breaks shown as `\n`. A block named by two targets prints once. Rows are in file path order, then by the line a block starts on. Test code is included.
+- **Size.** `--max-tokens N` (default 20,000) caps the printed rows. A block is never cut: when the next one does not fit, a `help` line names the next `--offset N`, or `--max-tokens N` when a single block is larger than the budget.
+- **Skipped files.** A directory, a file of another language, a file over 4 MiB and a file with syntax errors are reported in a `help` line, as for `monokl symbols`.
+- **Errors.** A name or line that matches no block fails the command with `error: not_found` and exit 1, and a `help` line suggests `monokl symbols FILE --tests` to see what the file declares. A file that does not exist fails the same way. A target with no `:NAME` or `:LINE`, or line 0, is a usage error (exit 2). The target splits at its first `:`.
+
+## Counting tokens
+
+`monokl count-tokens <FILE>...` estimates what reading files would cost, the same way `--max-tokens` counts: one token per three bytes, rounded up. `--stdin` counts standard input instead.
+
+```
+$ monokl count-tokens src/utils/format.ts src/utils/validation.ts
+tokens[2]{file,tokens}:
+  src/utils/format.ts,113
+  src/utils/validation.ts,156
+totalTokens: 269
+```
+
+Files are counted by size and never read, in the order you name them. A directory, or anything else that is not a regular file (a FIFO, `/dev/stdin`, `<(cmd)`), is reported in a `help` line; pipe it to `--stdin` instead. A file that does not exist fails with `error: not_found` and exit 1. Naming files together with `--stdin`, or neither, is a usage error (exit 2).
 
 ## Writing a query
 
@@ -139,8 +165,8 @@ search[2]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevan
 
 | Flag | Default | What it does |
 | --- | --- | --- |
-| `--min-score FRACTION` | 0.3 | Drop the rows scoring below this fraction of the top row's score, which are the rows whose `relevance` is below 100 times it (a row within half a point of the line rounds up onto it), but never one of the first eight. `0` turns the cut off; `1` keeps only the rows that tie with the top. Outside 0 to 1 is a usage error (exit 2) |
-| `--max-results N` | 20 | Most results to print. It applies after `--min-score` and wins over its floor of eight rows. A page holds at most 125000 rows; past that the help line names the `--offset` of the next page |
+| `--min-score FRACTION` | 0.3 | Drop the rows scoring below this fraction of the top row's score, which are the rows whose `relevance` is below 100 times it (a row within half a point of the line rounds up onto it), but never the top row. `0` turns the cut off; `1` keeps only the rows that tie with the top. Outside 0 to 1 is a usage error (exit 2) |
+| `--max-results N` | 20 | Most results to print. It applies after `--min-score`. A page holds at most 125000 rows; past that the help line names the `--offset` of the next page |
 | `--offset N` | 0 | Skip the first N rows that pass the cut and print the next page, still bounded by `--max-results` and `--max-tokens`. The cut is measured against the top row of the whole result, so pages of one query do not overlap or skip rows. An offset past the last row prints no rows and a `totalCount`, and exits 0; a non-number is a usage error (exit 2) |
 | `--max-tokens N` | 20,000 | Most estimated tokens (one per three bytes) across the printed rows. The cut is a prefix in rank order and the output says how many rows were cut |
 | `--snippet-lines N` | 1 | Most matching lines each row's `snippet` shows, 0 to 3; the rest are counted. `0` prints no snippet, so a variable or type row, which has no signature, shows no declaration text. Above 3 is a usage error (exit 2) |
@@ -160,8 +186,8 @@ search[2]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevan
 
 ## Errors and exit codes
 
-- **0:** the command ran, even if nothing matched (you get `search: []` and `totalCount: 0`).
-- **1:** the command failed, for example an invalid regular expression, or a directory or file that doesn't exist. The error is printed on stderr in the same compact format, with the cause.
+- **0:** the command ran, even if nothing matched (you get `search: []` and `totalCount: 0`). The exception is `monokl extract`: a name or line that matches no block exits 1.
+- **1:** the command failed, for example an invalid regular expression, a directory or file that doesn't exist, or an `extract` target that names no block. The error is printed on stderr in the same compact format, with the cause.
 - **2:** the command line itself was wrong.
 
 ## Language support

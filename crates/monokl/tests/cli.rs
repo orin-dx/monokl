@@ -31,7 +31,7 @@ fn search_prints_ranked_blocks_with_relative_paths() {
     let mut lines = text.lines();
     assert_eq!(
         lines.next(),
-        Some("search[3]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevance}:")
+        Some("search[1]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevance}:")
     );
     assert_eq!(
         lines.next(),
@@ -60,7 +60,8 @@ fn an_excluded_term_drops_its_files_and_keeps_the_output_of_the_rest() {
 
 #[test]
 fn a_row_shows_the_matching_lines_inside_its_block_and_nothing_else() {
-    let output = monokl(&["search", "format price", "src/", "--max-results", "3", "--snippet-lines", "3"]);
+    let output =
+        monokl(&["search", "format price", "src/", "--max-results", "3", "--snippet-lines", "3", "--min-score", "0"]);
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     let text = stdout(&output);
     let rows: Vec<&str> = text.lines().skip(1).take(3).collect();
@@ -124,7 +125,7 @@ fn a_query_over_the_length_limit_fails_with_a_structured_error() {
     assert_eq!(stdout(&output), "");
     assert_eq!(
         stderr(&output),
-        "error: invalid_input\nmessage: \"query_too_long: query is too long: 4097 bytes > 4096\"\nexit_code: 1\n\
+        "error: invalid_input\nmessage: \"query_too_long: query is too long: 4097 bytes > 4096\"\n\
          help[1]: your query is 4097 bytes; the limit is 4096\n"
     );
 }
@@ -146,7 +147,7 @@ fn a_short_regex_that_compiles_too_large_fails_with_a_structured_error() {
     assert_eq!(
         stderr(&output),
         "error: invalid_input\nmessage: \"regex_build: regex compilation failed\"\n\
-         causes[1]: compiled regex exceeds size limit of 10485760\nexit_code: 1\n"
+         causes[1]: compiled regex exceeds size limit of 10485760\n"
     );
 }
 
@@ -423,21 +424,18 @@ fn the_flags_that_restore_the_whole_output_print_every_row_with_a_three_line_sni
 }
 
 #[test]
-fn by_default_a_result_of_up_to_eight_rows_is_printed_whole_with_one_line_snippets() {
-    // The top row is relevance 100, so the relevance cut is 30 and rows 4 to 8 (22 down to 11) lie below it, but the
-    // floor keeps the first eight rows, which are all there are.
+fn by_default_only_the_rows_that_reach_the_relevance_cut_are_printed_with_one_line_snippets() {
+    // The top row is relevance 100, so the relevance cut is 30: rows 1 to 3 reach it and rows 4 to 8 (22 down to 11)
+    // are cut, however few rows that leaves.
     let output = monokl(&["search", "price", "."]);
     assert_eq!(
         stdout(&output),
-        "search[8]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevance}:\n\
+        "search[3]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevance}:\n\
          \x20 src/utils/validation.ts,8,12,function,null,\"function validatePrice(price: number): ValidationResult\",\"9: if (price < 0) return { valid: false, message: 'Price cannot be negative' };\\n+1 more\",100\n\
          \x20 src/utils/validation.ts,14,14,typeAlias,null,null,\"14: export type PriceValidator = (price: number) => ValidationResult;\",70\n\
          \x20 src/components/Button.tsx,11,18,function,null,\"function Button({ label, price, onClick, disabled }: ButtonProps)\",\"12: const priceValid = price === undefined || validatePrice(price).valid;\\n+1 more\",38\n\
-         \x20 src/hooks/useCart.ts,11,25,function,null,function useCart(),\"15: const result = validatePrice(item.price);\",22\n\
-         \x20 src/hooks/useCart.ts,5,9,interface,null,null,\"8: price: number;\",21\n\
-         \x20 src/components/Button.tsx,4,9,interface,null,null,\"6: price?: number;\",20\n\
-         \x20 src/index.ts,4,4,other,null,null,\"4: export { validatePrice } from './utils/validation';\",12\n\
-         \x20 src/index.ts,5,5,other,null,null,\"5: export type { ButtonProps, CartItem, ValidationResult, PriceValidator } from './utils/validation';\",11\n"
+         totalCount: 8\n\
+         help[1]: \"showing 3 of 8; --min-score 0 for the 5 rows below relevance 30, or refine with +term/-term\"\n"
     );
 }
 
@@ -498,47 +496,35 @@ fn priced_line_starts(count: usize) -> Vec<String> {
 }
 
 #[test]
-fn by_default_a_typescript_search_keeps_the_rows_above_the_cut_and_up_to_the_floor_then_says_how_to_see_more() {
-    // The cut is relevance 30: rows 1 to 3 (100, 48, 43) reach it. The floor keeps rows 4 to 8 (10) and drops rows 9
-    // to 13.
+fn by_default_a_typescript_search_keeps_only_the_rows_above_the_cut_then_says_how_to_see_more() {
+    // The cut is relevance 30: rows 1 to 3 (100, 48, 43) reach it, and rows 4 to 13 (10) are dropped.
     let dir = pricing_project("pricing.ts", &pricing_ts());
     let output = monokl_in(dir.path(), &["search", "price", "."]);
     assert_eq!(
         stdout(&output),
-        "search[8]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevance}:\n\
+        "search[3]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevance}:\n\
          \x20 src/pricing.ts,1,3,function,null,\"function price(item: Item): number\",null,100\n\
          \x20 src/pricing.ts,5,7,function,null,\"function applyPrice(item: Item, price: number): Item\",\"6: return { ...item, cents: price };\",48\n\
          \x20 src/pricing.ts,9,11,function,null,\"function priceLabel(item: Item): string\",\"10: return `${price(item)} cents`;\",43\n\
-         \x20 src/pricing.ts,13,15,function,null,\"function listA(items: Item[]): number\",\"14: return items.map(price).length;\",10\n\
-         \x20 src/pricing.ts,17,19,function,null,\"function listB(items: Item[]): number\",\"18: return items.map(price).length;\",10\n\
-         \x20 src/pricing.ts,21,23,function,null,\"function listC(items: Item[]): number\",\"22: return items.map(price).length;\",10\n\
-         \x20 src/pricing.ts,25,27,function,null,\"function listD(items: Item[]): number\",\"26: return items.map(price).length;\",10\n\
-         \x20 src/pricing.ts,29,31,function,null,\"function listE(items: Item[]): number\",\"30: return items.map(price).length;\",10\n\
          totalCount: 13\n\
-         help[1]: \"showing 8 of 13; --min-score 0 for the 5 rows below relevance 30, or refine with +term/-term\"\n"
+         help[1]: \"showing 3 of 13; --min-score 0 for the 10 rows below relevance 30, or refine with +term/-term\"\n"
     );
 }
 
 #[cfg(feature = "lang-rust")]
 #[test]
-fn by_default_a_rust_search_keeps_the_rows_above_the_cut_and_up_to_the_floor_then_says_how_to_see_more() {
-    // The cut is relevance 30: rows 1 to 3 (100, 47, 42) reach it. The floor keeps rows 4 to 8 (10) and drops rows 9
-    // to 13.
+fn by_default_a_rust_search_keeps_only_the_rows_above_the_cut_then_says_how_to_see_more() {
+    // The cut is relevance 30: rows 1 to 3 (100, 47, 42) reach it, and rows 4 to 13 (10) are dropped.
     let dir = pricing_project("pricing.rs", &pricing_rs());
     let output = monokl_in(dir.path(), &["search", "price", "."]);
     assert_eq!(
         stdout(&output),
-        "search[8]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevance}:\n\
+        "search[3]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevance}:\n\
          \x20 src/pricing.rs,1,3,function,null,\"pub fn price(item: &Item) -> u64\",null,100\n\
          \x20 src/pricing.rs,5,7,function,null,\"pub fn apply_price(item: &Item, price: u64) -> Item\",\"6: Item { cents: price, ..*item }\",47\n\
          \x20 src/pricing.rs,9,11,function,null,\"pub fn price_label(item: &Item) -> String\",\"10: format!(\\\"{} cents\\\", price(item))\",42\n\
-         \x20 src/pricing.rs,13,15,function,null,\"pub fn list_a(items: &[Item]) -> usize\",\"14: items.iter().map(price).count()\",10\n\
-         \x20 src/pricing.rs,17,19,function,null,\"pub fn list_b(items: &[Item]) -> usize\",\"18: items.iter().map(price).count()\",10\n\
-         \x20 src/pricing.rs,21,23,function,null,\"pub fn list_c(items: &[Item]) -> usize\",\"22: items.iter().map(price).count()\",10\n\
-         \x20 src/pricing.rs,25,27,function,null,\"pub fn list_d(items: &[Item]) -> usize\",\"26: items.iter().map(price).count()\",10\n\
-         \x20 src/pricing.rs,29,31,function,null,\"pub fn list_e(items: &[Item]) -> usize\",\"30: items.iter().map(price).count()\",10\n\
          totalCount: 13\n\
-         help[1]: \"showing 8 of 13; --min-score 0 for the 5 rows below relevance 30, or refine with +term/-term\"\n"
+         help[1]: \"showing 3 of 13; --min-score 0 for the 10 rows below relevance 30, or refine with +term/-term\"\n"
     );
 }
 
@@ -556,31 +542,31 @@ fn a_min_score_of_zero_prints_every_row_up_to_the_cap_and_no_help_line() {
 }
 
 #[test]
-fn a_min_score_of_one_keeps_the_floor_and_the_rows_that_tie_with_the_top() {
+fn a_min_score_of_one_keeps_only_the_rows_that_tie_with_the_top() {
     let dir = pricing_project("pricing.ts", &pricing_ts());
     let text = stdout(&monokl_in(dir.path(), &["search", "price", ".", "--min-score", "1"]));
-    assert_eq!(printed_line_starts(&text), priced_line_starts(8), "got: {text}");
+    assert_eq!(printed_line_starts(&text), priced_line_starts(1), "got: {text}");
 }
 
 #[test]
-fn the_row_cap_wins_over_the_floor_and_the_help_line_names_the_offset_and_the_min_score_flag_when_both_cut() {
+fn the_help_line_names_the_offset_and_the_min_score_flag_when_the_row_cap_and_the_relevance_cut_both_cut() {
     let dir = pricing_project("pricing.ts", &pricing_ts());
-    let text = stdout(&monokl_in(dir.path(), &["search", "price", ".", "--max-results", "5"]));
-    assert_eq!(printed_line_starts(&text), priced_line_starts(5), "got: {text}");
+    let text = stdout(&monokl_in(dir.path(), &["search", "price", ".", "--max-results", "2"]));
+    assert_eq!(printed_line_starts(&text), priced_line_starts(2), "got: {text}");
     assert_eq!(
         text.lines().last(),
         Some(
-            "help[1]: \"showing 5 of 13; next: --offset 5, --min-score 0 for the 5 rows below relevance 30, or refine with +term/-term\""
+            "help[1]: \"showing 2 of 13; next: --offset 2, --min-score 0 for the 10 rows below relevance 30, or refine with +term/-term\""
         )
     );
 }
 
 #[test]
 fn the_help_line_names_only_the_offset_when_the_relevance_cut_dropped_nothing() {
-    let output = monokl(&["search", "price", ".", "--max-results", "2"]);
+    let output = monokl(&["search", "price -currency", ".", "--max-results", "2"]);
     assert_eq!(
         stdout(&output).lines().last(),
-        Some("help[1]: \"showing 2 of 8; next: --offset 2, or refine with +term/-term\"")
+        Some("help[1]: \"showing 2 of 4; next: --offset 2, or refine with +term/-term\"")
     );
 }
 
@@ -611,7 +597,7 @@ fn a_flag_out_of_range_is_a_usage_error_with_no_output() {
 
 #[test]
 fn a_result_within_every_cap_is_printed_whole_without_a_cut_marker() {
-    let output = monokl(&["search", "format", "."]);
+    let output = monokl(&["search", "format", ".", "--min-score", "0"]);
     assert_eq!(
         stdout(&output),
         "search[3]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevance}:\n\
@@ -690,17 +676,15 @@ fn a_rust_snippet_is_one_line_by_default_and_the_old_three_lines_on_request() {
     std::fs::create_dir_all(dir.path().join("src")).unwrap();
     std::fs::write(dir.path().join("src/pricing.rs"), PRICING_RS).unwrap();
 
-    // Five rows are fewer than the floor, so every row prints; only the second row's second matching line is counted
-    // instead of shown.
+    // Rows 1 and 2 reach the relevance cut; only the second row's second matching line is counted instead of shown.
     let output = monokl_in(dir.path(), &["search", "price money", "."]);
     assert_eq!(
         stdout(&output),
-        "search[5]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevance}:\n\
+        "search[2]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevance}:\n\
          \x20 src/pricing.rs,5,7,function,null,\"pub fn price(item: &Item) -> Money\",\"6: Money { cents: item.cents }\",100\n\
          \x20 src/pricing.rs,9,12,function,null,\"pub fn total_price(items: &[Item]) -> Money\",\"10: let sum = items.iter().map(|i| price(i).cents).sum();\\n+1 more\",89\n\
-         \x20 src/pricing.rs,18,21,function,null,\"pub fn describe(item: &Item) -> String\",\"19: let shown = format_money(&price(item));\",26\n\
-         \x20 src/pricing.rs,14,16,function,null,\"pub fn format_money(money: &Money) -> String\",\"15: format!(\\\"{}.{:02}\\\", money.cents / 100, money.cents % 100)\",16\n\
-         \x20 src/pricing.rs,1,3,struct,null,pub struct Money,null,13\n"
+         totalCount: 5\n\
+         help[1]: \"showing 2 of 5; --min-score 0 for the 3 rows below relevance 30, or refine with +term/-term\"\n"
     );
 
     let output = monokl_in(dir.path(), &["search", "price money", ".", "--min-score", "0", "--snippet-lines", "3"]);
@@ -738,7 +722,7 @@ fn a_rust_row_shows_a_code_line_not_a_doc_comment_and_leaves_the_where_clause_ou
     std::fs::create_dir_all(dir.path().join("src")).unwrap();
     std::fs::write(dir.path().join("src/ledger.rs"), LEDGER_RS).unwrap();
 
-    let output = monokl_in(dir.path(), &["search", "quote ledger", "."]);
+    let output = monokl_in(dir.path(), &["search", "quote ledger", ".", "--min-score", "0"]);
     assert_eq!(
         stdout(&output),
         "search[2]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevance}:\n\
@@ -762,7 +746,7 @@ fn a_page_of_rust_rows_keeps_the_where_cut_and_the_more_marker_and_names_the_nex
     std::fs::create_dir_all(dir.path().join("src")).unwrap();
     std::fs::write(dir.path().join("src/ledger.rs"), LEDGER_RS).unwrap();
 
-    let output = monokl_in(dir.path(), &["search", "quote ledger", ".", "--max-results", "1"]);
+    let output = monokl_in(dir.path(), &["search", "quote ledger", ".", "--max-results", "1", "--min-score", "0"]);
     assert_eq!(
         stdout(&output),
         "search[1]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevance}:\n\
@@ -771,7 +755,10 @@ fn a_page_of_rust_rows_keeps_the_where_cut_and_the_more_marker_and_names_the_nex
          help[1]: \"showing 1 of 2; next: --offset 1, or refine with +term/-term\"\n"
     );
 
-    let output = monokl_in(dir.path(), &["search", "quote ledger", ".", "--max-results", "1", "--offset", "1"]);
+    let output = monokl_in(
+        dir.path(),
+        &["search", "quote ledger", ".", "--max-results", "1", "--offset", "1", "--min-score", "0"],
+    );
     assert_eq!(
         stdout(&output),
         "search[1]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevance}:\n\
@@ -945,7 +932,7 @@ fn a_timeout_too_long_to_be_a_deadline_never_expires_and_does_not_panic() {
     for huge in ["1e19", "18446744073.709553", "1.8e19"] {
         let output = monokl(&["search", "format", ".", "--timeout", huge]);
         assert_eq!(output.status.code(), Some(0), "{huge}: {}", stderr(&output));
-        assert!(stdout(&output).starts_with("search[3]"), "{huge}: {}", stdout(&output));
+        assert!(stdout(&output).starts_with("search[1]"), "{huge}: {}", stdout(&output));
         assert!(!stdout(&output).contains("partial result"), "{huge}: {}", stdout(&output));
         assert_eq!(stderr(&output), "", "{huge}");
     }
@@ -955,7 +942,7 @@ fn a_timeout_too_long_to_be_a_deadline_never_expires_and_does_not_panic() {
 fn a_negative_zero_timeout_means_no_limit() {
     let output = monokl(&["search", "format", ".", "--timeout=-0"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert!(stdout(&output).starts_with("search[3]"), "{}", stdout(&output));
+    assert!(stdout(&output).starts_with("search[1]"), "{}", stdout(&output));
 }
 
 #[test]
@@ -1336,7 +1323,7 @@ fn symbols_of_a_missing_file_fails_with_a_not_found_error_and_prints_no_rows() {
     assert_eq!(stdout(&output), "");
     assert_eq!(
         stderr(&output),
-        "error: not_found\nmessage: \"io: failed to read src/missing.ts\"\ncauses[1]: No such file or directory (os error 2)\nexit_code: 1\n"
+        "error: not_found\nmessage: \"io: failed to read src/missing.ts\"\ncauses[1]: No such file or directory (os error 2)\n"
     );
 }
 
@@ -1446,4 +1433,194 @@ fn symbols_with_no_file_is_a_usage_error() {
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(stdout(&output), "");
     assert!(stderr(&output).contains("<FILES>..."), "got: {}", stderr(&output));
+}
+
+const EXTRACT_HEADER: &str = "{file,lineStart,lineEnd,nodeKind,parent,name,code}:";
+
+#[test]
+fn extract_prints_the_whole_block_a_name_or_a_line_names_once_in_path_and_line_order() {
+    let output = monokl(&[
+        "extract",
+        "src/utils/validation.ts:9",
+        "src/utils/format.ts:truncateString",
+        "src/utils/validation.ts:validatePrice",
+        "src/utils/format.ts:1",
+    ]);
+    assert_eq!(stderr(&output), "");
+    assert!(output.status.success());
+    assert_eq!(
+        stdout(&output),
+        format!(
+            "extract[3]{EXTRACT_HEADER}\n  \
+             src/utils/format.ts,1,3,function,null,formatCurrency,\"export function formatCurrency(amount: number, currency: string = 'USD'): string {{\\n  return new Intl.NumberFormat('en-US', {{ style: 'currency', currency }}).format(amount);\\n}}\"\n  \
+             src/utils/format.ts,5,8,function,null,truncateString,\"export function truncateString(str: string, maxLength: number): string {{\\n  if (str.length <= maxLength) return str;\\n  return str.slice(0, maxLength - 3) + '...';\\n}}\"\n  \
+             src/utils/validation.ts,8,12,function,null,validatePrice,\"export function validatePrice(price: number): ValidationResult {{\\n  if (price < 0) return {{ valid: false, message: 'Price cannot be negative' }};\\n  if (price > 1_000_000) return {{ valid: false, message: formatCurrency(1_000_000) + ' is the maximum' }};\\n  return {{ valid: true }};\\n}}\"\n"
+        )
+    );
+}
+
+#[test]
+fn extract_pages_whole_blocks_by_tokens_and_names_the_next_offset() {
+    let targets = ["extract", "src/hooks/useCart.ts:15", "src/components/Button.tsx:ButtonProps"];
+    let first = monokl(&[&targets[..], &["--max-tokens", "100"]].concat());
+    assert!(first.status.success(), "stderr: {}", stderr(&first));
+    assert_eq!(
+        stdout(&first),
+        format!(
+            "extract[1]{EXTRACT_HEADER}\n  \
+             src/components/Button.tsx,4,9,interface,null,ButtonProps,\"export interface ButtonProps {{\\n  label: string;\\n  price?: number;\\n  onClick?: () => void;\\n  disabled?: boolean;\\n}}\"\n\
+             totalCount: 2\nhelp[1]: \"showing 1 of 2; next: --offset 1\"\n"
+        )
+    );
+    let next = monokl(&[&targets[..], &["--offset", "1", "--max-tokens", "10"]].concat());
+    assert!(next.status.success(), "stderr: {}", stderr(&next));
+    assert_eq!(stdout(&next), "extract: []\ntotalCount: 2\nhelp[1]: showing 0 of 2; --max-tokens N for more\n");
+    let last = monokl(&[&targets[..], &["--offset", "1"]].concat());
+    let text = stdout(&last);
+    assert!(
+        text.starts_with(&format!("extract[1]{EXTRACT_HEADER}\n  src/hooks/useCart.ts,11,25,function,null,useCart,")),
+        "got: {text}"
+    );
+    assert!(text.ends_with("\ntotalCount: 2\nhelp[1]: showing 1 of 2; last page\n"), "got: {text}");
+}
+
+#[cfg(feature = "lang-rust")]
+#[test]
+fn extract_of_a_rust_name_prints_every_block_that_declares_it_and_a_line_the_innermost_test_code_included() {
+    let dir = mixed_project();
+    let output = monokl_in(dir.path(), &["extract", "src/cart.rs:Cart", "src/cart.rs:16"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        format!(
+            "extract[3]{EXTRACT_HEADER}\n  \
+             src/cart.rs,1,3,struct,null,Cart,\"pub struct Cart {{\\n    items: Vec<u32>,\\n}}\"\n  \
+             src/cart.rs,5,10,impl,null,Cart,\"impl Cart {{\\n    pub fn total_price(&self) -> u32 {{\\n        let sum = self.items.iter().sum();\\n        sum\\n    }}\\n}}\"\n  \
+             src/cart.rs,14,17,function,module tests,total_price_adds_up,\"#[test]\\n    fn total_price_adds_up() {{\\n        assert_eq!(1, 1);\\n    }}\"\n"
+        )
+    );
+    let output = monokl_in(dir.path(), &["extract", "src/cart.rs:7", "src:x"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        format!(
+            "extract[1]{EXTRACT_HEADER}\n  \
+             src/cart.rs,6,9,method,impl Cart,total_price,\"pub fn total_price(&self) -> u32 {{\\n        let sum = self.items.iter().sum();\\n        sum\\n    }}\"\n\
+             help[1]: \"1 file skipped: is a directory; name the files in it: src\"\n"
+        )
+    );
+}
+
+#[test]
+fn extract_of_a_name_or_line_that_names_no_block_fails_with_block_not_found_and_prints_no_rows() {
+    for (target, message) in [
+        ("src/utils/format.ts:formatMoney", "no block named `formatMoney` in src/utils/format.ts"),
+        ("src/index.ts:7", "no block at line 7 in src/index.ts"),
+    ] {
+        let output = monokl(&["extract", "src/utils/format.ts:formatCurrency", target]);
+        assert_eq!(output.status.code(), Some(1), "{target}");
+        assert_eq!(stdout(&output), "", "{target}");
+        let path = target.split_once(':').unwrap().0;
+        assert_eq!(
+            stderr(&output),
+            format!(
+                "error: not_found\nmessage: \"block_not_found: {message}\"\n\
+                 help[1]: \"list the names it declares and their lines with: monokl symbols {path} --tests\"\n"
+            ),
+            "{target}"
+        );
+    }
+}
+
+/// `extract` finds what `symbols` lists: a one-line getter by its line and a two-line method and an associated
+/// constant by name, none of which a search returns as a block of its own.
+#[test]
+fn extract_finds_the_short_members_symbols_lists() {
+    let output = monokl_in(&symbols_fixture(), &["extract", "members.ts:5", "members.ts:has", "members.rs:LIMIT"]);
+    assert_eq!(stderr(&output), "");
+    assert!(output.status.success());
+    assert_eq!(
+        stdout(&output),
+        format!(
+            "extract[3]{EXTRACT_HEADER}\n  \
+             members.rs,6,6,variable,impl Ledger,LIMIT,\"pub const LIMIT: u64 = 100;\"\n  \
+             members.ts,5,5,method,class Cart,size,\"get size(): number {{ return this.items.length; }}\"\n  \
+             members.ts,7,8,method,class Cart,has,\"has(item: string): boolean {{\\n    return this.items.includes(item); }}\"\n"
+        )
+    );
+}
+
+#[test]
+fn extract_of_a_missing_file_fails_with_a_not_found_error() {
+    let output = monokl(&["extract", "src/utils/format.ts:formatCurrency", "src/missing.ts:x"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(
+        stderr(&output),
+        "error: not_found\nmessage: \"io: failed to read src/missing.ts\"\ncauses[1]: No such file or directory (os error 2)\n"
+    );
+}
+
+#[test]
+fn extract_of_a_target_without_a_block_is_a_usage_error() {
+    let output = monokl(&["extract", "src/utils/format.ts"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(stdout(&output), "");
+    assert!(
+        stderr(&output).contains("`src/utils/format.ts` is not FILE:NAME or FILE:LINE"),
+        "got: {}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn count_tokens_prints_each_file_as_named_and_the_total_and_reports_a_directory() {
+    let output = monokl(&["count-tokens", "src/utils/format.ts", "src/utils/validation.ts", "src"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let bytes = |file: &str| std::fs::metadata(fixture().join(file)).unwrap().len().div_ceil(3);
+    let (format, validation) = (bytes("src/utils/format.ts"), bytes("src/utils/validation.ts"));
+    assert_eq!((format, validation), (113, 156));
+    assert_eq!(
+        stdout(&output),
+        "tokens[2]{file,tokens}:\n  src/utils/format.ts,113\n  src/utils/validation.ts,156\ntotalTokens: 269\n\
+         help[1]: \"1 file skipped: is a directory; name the files in it: src\"\n"
+    );
+}
+
+#[test]
+fn count_tokens_reports_a_file_that_is_not_regular_instead_of_counting_its_size() {
+    let output = monokl(&["count-tokens", "src/utils/format.ts", "/dev/null"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "tokens[1]{file,tokens}:\n  src/utils/format.ts,113\ntotalTokens: 113\n\
+         help[1]: \"1 file skipped: not a regular file; pipe it to --stdin: /dev/null\"\n"
+    );
+}
+
+#[test]
+fn count_tokens_counts_standard_input_as_a_row_with_no_file() {
+    use std::io::Write as _;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_monokl"))
+        .args(["count-tokens", "--stdin"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"hello world").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(stdout(&output), "tokens[1]{file,tokens}:\n  null,4\ntotalTokens: 4\n");
+}
+
+#[test]
+fn count_tokens_of_a_missing_file_fails_with_a_not_found_error() {
+    let output = monokl(&["count-tokens", "src/utils/format.ts", "src/missing.ts"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(
+        stderr(&output),
+        "error: not_found\nmessage: \"io: failed to read src/missing.ts\"\ncauses[1]: No such file or directory (os error 2)\n"
+    );
 }

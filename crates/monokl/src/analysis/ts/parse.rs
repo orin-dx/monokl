@@ -3,6 +3,7 @@
 //! The parse owns its arena. Everything leaving this module is owned data, so no arena-borrowed node escapes.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use camino::Utf8Path;
 use oxc_allocator::Allocator;
@@ -19,7 +20,7 @@ use oxc_span::{GetSpan, SourceType, Span};
 use crate::analysis::nesting::{self, Syntax};
 use crate::analysis::parse_stack::on_parse_stack;
 use crate::analysis::{Degradation, block_head_len};
-use crate::types::{CodeBlock, ParentContext, SymbolKind};
+use crate::types::{BlockCode, CodeBlock, ParentContext, SymbolKind};
 
 /// The fewest lines a class or object member needs to get a block of its own, unless every declaration is extracted. A
 /// shorter one is a stub or accessor that the block holding it already shows whole.
@@ -98,8 +99,14 @@ fn parse_and_extract(path: &Utf8Path, source: &str, every_declaration: bool) -> 
     // The recovered program is still used below, so record the diagnostics rather than discarding the parse.
     let had_parse_errors = parsed.fatal_error || !parsed.diagnostics.is_empty();
 
-    let mut extractor =
-        Extractor { path, source, lines: LineIndex::new(source), every_declaration, out: Extraction::default() };
+    let mut extractor = Extractor {
+        path,
+        source,
+        shared: Arc::from(source),
+        lines: LineIndex::new(source),
+        every_declaration,
+        out: Extraction::default(),
+    };
     for statement in &parsed.program.body {
         extractor.statement(statement, None);
     }
@@ -143,6 +150,8 @@ struct Holder {
 struct Extractor<'s> {
     path: &'s Utf8Path,
     source: &'s str,
+    /// The source again, which every block's code is a range of.
+    shared: Arc<str>,
     lines: LineIndex,
     /// Extract a block for every named declaration, not only the ones a search returns.
     every_declaration: bool,
@@ -251,7 +260,7 @@ impl Extractor<'_> {
             span: span.start as usize..span.end as usize,
             parent_index: parent.map(|holder| holder.block),
             name,
-            code: code.to_owned(),
+            code: BlockCode::new(Arc::clone(&self.shared), span.start as usize..span.end as usize).unwrap_or_default(),
             symbol_signature: signature.as_ref().map(|signature| signature.text.clone()),
             signature_span: signature.map(|signature| signature.head),
             where_start: None,
