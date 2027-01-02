@@ -73,7 +73,7 @@ fn definition_of_a_name_that_is_only_imported_or_called_is_not_found_and_points_
         (
             Some(1),
             String::new(),
-            "error: not_found\nmessage: \"name_not_found: no declaration named `useState` found\"\nexit_code: 1\n\
+            "error: not_found\nmessage: \"name_not_found: no declaration named `useState` found\"\n\
              help[1]: \"1 file holds `useState` but none declares it: an import, a parameter or a variable inside a \
              function is not listed; monokl refs useState shows where it is used\"\n"
                 .to_owned()
@@ -88,7 +88,7 @@ fn definition_of_a_name_in_no_file_is_not_found_and_says_names_are_case_sensitiv
         (
             Some(1),
             String::new(),
-            "error: not_found\nmessage: \"name_not_found: no declaration named `validateprice` found\"\nexit_code: 1\n\
+            "error: not_found\nmessage: \"name_not_found: no declaration named `validateprice` found\"\n\
              help[1]: \"no file holds `validateprice`: names are case-sensitive and test files are read only with \
              --tests; monokl search validateprice finds similar names\"\n"
                 .to_owned()
@@ -103,7 +103,7 @@ fn definition_of_a_missing_path_fails_with_a_not_found_io_error() {
     assert_eq!(
         err,
         "error: not_found\nmessage: \"io: failed to read src/missing\"\ncauses[1]: No such file or directory (os error \
-         2)\nexit_code: 1\n"
+         2)\n"
     );
 }
 
@@ -115,7 +115,7 @@ fn definition_reports_a_file_no_analyzer_reads_with_the_not_found_error() {
     assert_eq!(code, Some(1));
     assert_eq!(
         err,
-        "error: not_found\nmessage: \"name_not_found: no declaration named `validatePrice` found\"\nexit_code: 1\n\
+        "error: not_found\nmessage: \"name_not_found: no declaration named `validatePrice` found\"\n\
          help[2]: \"no file holds `validatePrice`: names are case-sensitive and test files are read only with --tests; \
          monokl search validatePrice finds similar names\",\"1 file skipped: no analyzer for this file: notes.md\"\n"
     );
@@ -245,7 +245,7 @@ fn refs_of_a_name_only_in_comments_and_strings_is_not_found_and_says_where_it_is
         (
             Some(1),
             String::new(),
-            "error: not_found\nmessage: \"name_not_found: no identifier `price` found\"\nexit_code: 1\n\
+            "error: not_found\nmessage: \"name_not_found: no identifier `price` found\"\n\
              help[1]: 1 file holds `price` only in comments or strings; rg -nw price shows the lines\n"
                 .to_owned()
         )
@@ -258,7 +258,7 @@ fn refs_of_a_missing_name_is_not_found() {
     assert_eq!((code, out.as_str()), (Some(1), ""));
     assert_eq!(
         err,
-        "error: not_found\nmessage: \"name_not_found: no identifier `formatMoney` found\"\nexit_code: 1\n\
+        "error: not_found\nmessage: \"name_not_found: no identifier `formatMoney` found\"\n\
          help[1]: \"no file holds `formatMoney`: names are case-sensitive and test files are read only with --tests; \
          monokl search formatMoney finds similar names\"\n"
     );
