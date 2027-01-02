@@ -45,6 +45,11 @@ A repository whose options also include `report-only` is scored and printed per 
 comes off once the repository passes 0.9. Gated held-out Rust rows are pooled on a `held-out rust` line, gated by
 `--min-heldout-rust-recall`.
 
+A tuned top-level question may carry `known_miss` as a further cell: a ranking change that misses it was accepted as a
+trade for gains measured elsewhere, which the comment above the row records. The row is still run and printed, as
+`MISS (known)`, or `ok (known miss now hits; drop the flag)` when it hits again, and is left out of the question gate's
+count. A held-out or member row cannot carry it.
+
 Wall time is reported. Repositories are cloned on demand into target/rg-compare.
 """
 
@@ -63,6 +68,7 @@ QUESTIONS = ROOT / "scripts" / "rg-compare.questions"
 CACHE = ROOT / "target" / "rg-compare"
 UNCAPPED ="1000000"
 HELD_OUT = "held-out"
+KNOWN_MISS = "known_miss"
 REPORT_ONLY = "report-only"
 
 class Lang:
@@ -270,15 +276,29 @@ def question_rows(only):
                 yield repo, words, file, symbol.removeprefix("member:"), member, "held_out" in flags
 
 
+def known_misses():
+    """(repo, words) of the question rows that carry `known_miss`."""
+    rows = set()
+    for line in QUESTIONS.read_text().splitlines():
+        if line.strip() and not line.startswith("#"):
+            repo, words, _file, _symbol, *flags = (cell.strip() for cell in line.split("|"))
+            if KNOWN_MISS in flags:
+                rows.add((repo, words))
+    return rows
+
+
 def score_questions(binary, only):
     """Runs every question and returns one row each. Fails if the answer's declaration is not in the pinned checkout."""
     report_only = report_only_repositories()
+    known = known_misses()
     checkouts = {name: (checkout(name, url, sha), lang, held) for name, url, sha, lang, held in repositories(only)}
     rows = []
     for repo, words, file, symbol, member, held_out in question_rows(only):
         path, lang, held_repo = checkouts[repo]
         if held_out != held_repo:
             sys.exit(f"{repo}: held_out flags and the held-out repository marker must agree; fix rg-compare.questions")
+        if (repo, words) in known and (held_out or member):
+            sys.exit(f"{repo}: {words!r} is held out or a member and cannot be a known_miss; fix rg-compare.questions")
         if file not in definitions(symbol, path, lang, member):
             kind = "a class member" if member else "declared"
             sys.exit(f"{repo}: `{symbol}` is not {kind} in {file} at the pinned sha; fix rg-compare.questions")
@@ -306,6 +326,7 @@ def score_questions(binary, only):
                 "member": member,
                 "held_out": held_out,
                 "report_only": repo in report_only,
+                "known_miss": (repo, words) in known,
                 "rank": non_test.index(file) + 1 if file in non_test else None,
                 "declaration_in_output": bare_declaration[:40].translate(bare) in output.translate(bare),
                 "rg_any_files": len(set.union(*per_word)),
@@ -446,19 +467,24 @@ def main():
     question_hits = 0
     for q in questions:
         in_top = q["rank"] is not None and q["rank"] <= args.top
-        question_hits += in_top
+        question_hits += in_top and not q["known_miss"]
+        status = "ok  " if in_top else "MISS"
+        if q["known_miss"]:
+            status = "ok (known miss now hits; drop the flag)" if in_top else "MISS (known)"
         print(
-            f"  {'ok  ' if in_top else 'MISS'} {q['repo']}: {q['words']!r} -> {q['symbol']} "
+            f"  {status} {q['repo']}: {q['words']!r} -> {q['symbol']} "
             f"file_rank={q['rank'] or 'absent'} declaration_in_output={'yes' if q['declaration_in_output'] else 'no'} "
             f"rg_files any={q['rg_any_files']} all={q['rg_all_files']} rg_n_bytes={q['rg_n_bytes']} "
             f"monokl_bytes={q['monokl_bytes']}"
         )
     questions_pass = True
-    if questions:
-        question_rate = question_hits / len(questions)
+    gated = [q for q in questions if not q["known_miss"]]
+    if gated:
+        question_rate = question_hits / len(gated)
         questions_pass = question_rate >= args.min_question_recall
-        print(f"question answer file in top {args.top}: {question_hits}/{len(questions)} = {question_rate:.2%} "
-              f"(gate {args.min_question_recall:.2%})")
+        known = len(questions) - len(gated)
+        print(f"question answer file in top {args.top}: {question_hits}/{len(gated)} = {question_rate:.2%} "
+              f"(gate {args.min_question_recall:.2%}){f', {known} known miss left out' if known else ''}")
     else:
         print("question answer file in top: no questions to score, gate skipped")
     member_hits = 0

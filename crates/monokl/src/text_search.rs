@@ -229,6 +229,10 @@ pub fn search_files_where(
 /// The text of matching files, by path, kept while they were searched.
 pub(crate) type Retained = FxHashMap<Utf8PathBuf, KeptText>;
 
+/// For each file kept in [`TextSearchResult::hits`], the indices of the searched patterns that match at least one of its
+/// lines, ascending. A match past [`TextSearchOptions::max_line_bytes`] counts.
+pub(crate) type MatchedPatterns = FxHashMap<Utf8PathBuf, Vec<usize>>;
+
 /// A budget of bytes of source text that a search may keep.
 pub(crate) struct Retention {
     remaining: AtomicUsize,
@@ -301,12 +305,12 @@ fn search_in_batches(
     batch_size: impl FnOnce() -> usize,
 ) -> Result<TextSearchResult> {
     let access = FileAccess { open: &open_file, retention: None };
-    search_in_batches_with(root, patterns, opts, wanted, batch_size, &access).map(|(result, _)| result)
+    search_in_batches_with(root, patterns, opts, wanted, batch_size, &access).map(|(result, ..)| result)
 }
 
-/// [`search_in_batches`] with the way files are opened, and the text of the matching files that `access.retention`
-/// had room for. A kept file is read whole and searched in memory, so analysis does not open it again; any other file
-/// is streamed through a fixed buffer. Both give the same hits.
+/// [`search_in_batches`] with the way files are opened, the text of the matching files that `access.retention` had
+/// room for, and the patterns each kept file matched. A kept file is read whole and searched in memory, so analysis does
+/// not open it again; any other file is streamed through a fixed buffer. Both give the same hits.
 pub(crate) fn search_in_batches_with(
     root: &Utf8Path,
     patterns: &[&str],
@@ -314,7 +318,7 @@ pub(crate) fn search_in_batches_with(
     wanted: &dyn Fn(&Utf8Path) -> bool,
     batch_size: impl FnOnce() -> usize,
     access: &FileAccess<'_>,
-) -> Result<(TextSearchResult, Retained)> {
+) -> Result<(TextSearchResult, Retained, MatchedPatterns)> {
     let matchers = compile(patterns)?;
     let root_error = |source| MonoklError::Walk { path: root.to_owned(), source };
     let metadata = std::fs::metadata(root).map_err(|e| root_error(ignore::Error::Io(e)))?;
@@ -325,8 +329,9 @@ pub(crate) fn search_in_batches_with(
     std::fs::read_dir(root).map_err(|e| root_error(ignore::Error::Io(e)))?;
     let mut result = TextSearchResult::default();
     let mut retained = Retained::default();
+    let mut matched_patterns = MatchedPatterns::default();
     let Some(matchers) = matchers else {
-        return Ok((result, retained));
+        return Ok((result, retained, matched_patterns));
     };
     let searcher_builder = searcher_builder();
     // The `ignore` crate's own parent support reads every ancestor up to `/`, so the walk covers the root and the
@@ -334,10 +339,10 @@ pub(crate) fn search_in_batches_with(
     // same checkout gives the same result on every machine.
     let parents = if opts.respect_ignore_files {
         let ControlFlow::Continue(parents) = ParentIgnores::load(root, &mut result) else {
-            return Ok((result, retained));
+            return Ok((result, retained, matched_patterns));
         };
         if refuse_ignore_files(root.as_std_path(), &mut result).is_break() {
-            return Ok((result, retained));
+            return Ok((result, retained, matched_patterns));
         }
         parents
     } else {
@@ -427,7 +432,7 @@ pub(crate) fn search_in_batches_with(
                         FileOutcome::Binary => result.binary_sources += u64::from(Language::of(&path).is_some()),
                         FileOutcome::Unreadable => result.unreadable.push(path),
                         FileOutcome::Oversize => result.oversize.push(path),
-                        FileOutcome::Lines(hits, truncated, text) => {
+                        FileOutcome::Lines(Lines { hits, truncated, patterns, text }) => {
                             result.truncated_lines += truncated;
                             if hits.is_empty() {
                                 continue;
@@ -437,6 +442,7 @@ pub(crate) fn search_in_batches_with(
                                 if let Some(text) = text {
                                     retained.insert(path.clone(), text);
                                 }
+                                matched_patterns.insert(path.clone(), patterns);
                                 result.hits.insert(path, hits);
                             } else {
                                 result.ceiling_hit = true;
@@ -454,7 +460,7 @@ pub(crate) fn search_in_batches_with(
             break;
         }
     }
-    Ok((result, retained))
+    Ok((result, retained, matched_patterns))
 }
 
 /// The walk of `root`, which skips what `parents` excludes, test directories unless tests are searched, and directories
@@ -813,9 +819,20 @@ enum FileOutcome {
     Oversize,
     /// The deadline had passed before the file was started.
     NotReached,
-    /// The file's matching lines, possibly none, how many of them were cut to the line limit, and the file's text when
-    /// it was kept.
-    Lines(Vec<LineHit>, u64, Option<KeptText>),
+    /// The file was searched.
+    Lines(Lines),
+}
+
+/// What searching one readable, text file found.
+struct Lines {
+    /// The matching lines, possibly none.
+    hits: Vec<LineHit>,
+    /// How many of `hits` were cut to the line limit.
+    truncated: u64,
+    /// The indices of the patterns that match some line, ascending.
+    patterns: Vec<usize>,
+    /// The file's text, when it was kept.
+    text: Option<KeptText>,
 }
 
 /// What bounds the search of one file.
@@ -867,7 +884,7 @@ fn search_file(
     match searchers.every_line.search_file(&matchers.all, &file, &mut sink) {
         Err(_) => FileOutcome::Unreadable,
         Ok(()) if sink.binary => FileOutcome::Binary,
-        Ok(()) => FileOutcome::Lines(sink.hits, sink.truncated, None),
+        Ok(()) => FileOutcome::Lines(sink.into_lines(None)),
     }
 }
 
@@ -894,7 +911,7 @@ fn search_in_memory(
         Ok(()) if sink.binary => FileOutcome::Binary,
         Ok(()) => {
             let kept = if sink.hits.is_empty() { None } else { retention.keep(text) };
-            FileOutcome::Lines(sink.hits, sink.truncated, kept)
+            FileOutcome::Lines(sink.into_lines(kept))
         }
     }
 }
@@ -950,6 +967,8 @@ struct LineCollector<'m> {
     max_line_bytes: usize,
     /// How many kept lines were cut to `max_line_bytes`.
     truncated: u64,
+    /// For each pattern, whether it matches some line of the file.
+    pattern_matched: Vec<bool>,
 }
 
 /// Where the matches of one line's text start.
@@ -962,7 +981,22 @@ struct LineMatches {
 
 impl<'m> LineCollector<'m> {
     fn new(matchers: &'m Matchers, max_line_bytes: usize) -> Self {
-        Self { matchers, crlf_terminators: true, hits: Vec::new(), binary: false, max_line_bytes, truncated: 0 }
+        let pattern_matched = vec![false; matchers.each.len()];
+        Self {
+            matchers,
+            crlf_terminators: true,
+            hits: Vec::new(),
+            binary: false,
+            max_line_bytes,
+            truncated: 0,
+            pattern_matched,
+        }
+    }
+
+    fn into_lines(self, text: Option<KeptText>) -> Lines {
+        let patterns =
+            self.pattern_matched.iter().enumerate().filter_map(|(index, &matched)| matched.then_some(index)).collect();
+        Lines { hits: self.hits, truncated: self.truncated, patterns, text }
     }
 
     /// Records `line` as a hit when it matches. `searcher_matched` is the searcher's verdict, which is final unless the
@@ -1000,14 +1034,17 @@ impl<'m> LineCollector<'m> {
     /// merges them. The search of a pattern stops at its first match that starts past the cut, so a line of many matches
     /// costs only what is kept. Starts at consecutive offsets are one range, so a pattern that matches every byte of a
     /// line stores one range, not one per byte, and at most every other byte can begin a range of its own.
-    fn find_matches(&self, text: &[u8], cut: usize) -> io::Result<LineMatches> {
+    /// Each pattern found is marked in `pattern_matched`; a line with no match marks none, so a discarded line adds
+    /// nothing.
+    fn find_matches(&mut self, text: &[u8], cut: usize) -> io::Result<LineMatches> {
         let cut_short = cut < text.len();
         let mut found = LineMatches { starts: Vec::new(), any: false };
-        for matcher in &self.matchers.each {
+        for (matcher, matched) in self.matchers.each.iter().zip(&mut self.pattern_matched) {
             let first_run = found.starts.len();
             matcher
                 .find_iter(text, |found_match| {
                     found.any = true;
+                    *matched = true;
                     let start = found_match.start();
                     if cut_short && start >= cut {
                         return false;
@@ -1217,6 +1254,31 @@ mod tests {
         let (_dir, root) = tree(&[("a.ts", b"alpha\nbeta\ngamma\n")]);
         let result = search_files(&root, &["alpha", "gamma"], &TextSearchOptions::default()).unwrap();
         assert_eq!(result.hits, hits(&root, &[("a.ts", vec![hit(1, "alpha"), hit_in(3, "gamma", 0..1)])]));
+    }
+
+    #[rstest]
+    #[case::streamed(false)]
+    #[case::in_memory(true)]
+    fn each_kept_file_records_which_patterns_match_one_of_its_lines(#[case] in_memory: bool) {
+        let (_dir, root) = tree(&[("a.ts", b"alpha\ngamma beta\n"), ("b.ts", b"beta\n"), ("c.ts", b"none\n")]);
+        let patterns = ["alpha", "beta", "delta", "gamma"];
+        let retention = Retention::new(if in_memory { usize::MAX } else { 0 });
+        let access = FileAccess { open: &open_file, retention: Some(&retention) };
+        let (.., matched) =
+            search_in_batches_with(&root, &patterns, &TextSearchOptions::default(), &|_| true, || 1, &access).unwrap();
+        let expected = MatchedPatterns::from_iter([(root.join("a.ts"), vec![0, 1, 3]), (root.join("b.ts"), vec![1])]);
+        assert_eq!(matched, expected);
+    }
+
+    #[test]
+    fn a_pattern_matched_only_past_the_line_cut_still_counts_as_matched() {
+        let (_dir, root) = tree(&[("a.ts", b"alpha long line beta\n")]);
+        let opts = TextSearchOptions { max_line_bytes: 5, ..TextSearchOptions::default() };
+        let access = FileAccess { open: &open_file, retention: None };
+        let (result, _, matched) =
+            search_in_batches_with(&root, &["alpha", "beta"], &opts, &|_| true, || 1, &access).unwrap();
+        assert_eq!(result.hits, hits(&root, &[("a.ts", vec![hit_in(1, "alpha", 0..1)])]));
+        assert_eq!(matched, MatchedPatterns::from_iter([(root.join("a.ts"), vec![0, 1])]));
     }
 
     #[test]
@@ -1935,7 +1997,7 @@ mod tests {
         };
         let retention = Retention::new(budget);
         let access = FileAccess { open: &open, retention: Some(&retention) };
-        let (result, retained) = search_in_batches_with(root, patterns, opts, &|_| true, || 4, &access).unwrap();
+        let (result, retained, _) = search_in_batches_with(root, patterns, opts, &|_| true, || 4, &access).unwrap();
         let retained = retained
             .into_iter()
             .map(|(path, bytes)| (path.strip_prefix(root).unwrap().to_string(), bytes.into_bytes()))
@@ -2050,7 +2112,7 @@ mod tests {
         let retention = Retention::new(1000);
         let open = |path: &Utf8Path| fs::File::open(path);
         let access = FileAccess { open: &open, retention: Some(&retention) };
-        let (result, retained) =
+        let (result, retained, _) =
             search_in_batches_with(&root, &["alpha"], &with_max_files(1), &|_| true, || 1, &access).unwrap();
         assert_eq!((result.files_total, result.ceiling_hit), (3, true));
         let kept: Vec<_> = retained.keys().map(|path| path.file_name().unwrap()).collect();
