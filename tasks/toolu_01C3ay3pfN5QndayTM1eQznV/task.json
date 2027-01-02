@@ -1,0 +1,19 @@
+{
+  "tool_use_id": "toolu_01C3ay3pfN5QndayTM1eQznV",
+  "agent_id": "a10fe9bf6f7b62ebb",
+  "task_description": "Multiple queries per search call",
+  "files": [
+    ".changeset/search-several-queries.md",
+    "crates/monokl/src/pipeline/many.rs",
+    "crates/monokl/tests/many_queries.rs"
+  ],
+  "token_usage": {
+    "input_tokens": 254,
+    "cache_creation_tokens": 266451,
+    "cache_read_tokens": 23603842,
+    "output_tokens": 69515,
+    "api_call_count": 125
+  },
+  "started_at": "2027-01-01T18:26:45.622289-08:00",
+  "completed_at": "2027-01-01T20:04:07.62732-08:00"
+}

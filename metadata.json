@@ -1,0 +1,53 @@
+{
+  "cli_version": "0.14.2-nightly.202612300615.dfdbf256a",
+  "checkpoint_id": "01MBA9GCGXSRD38ZNY03WHT999",
+  "strategy": "manual-commit",
+  "branch": "feat/definition-refs",
+  "checkpoints_count": 4,
+  "files_touched": [
+    "README.md",
+    "crates/monokl/src/cli.rs",
+    "crates/monokl/tests/cli.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 22,
+    "cache_creation_tokens": 27859,
+    "cache_read_tokens": 2831225,
+    "output_tokens": 5020,
+    "api_call_count": 9,
+    "subagent_tokens": {
+      "input_tokens": 95,
+      "cache_creation_tokens": 79987,
+      "cache_read_tokens": 7752315,
+      "output_tokens": 37581,
+      "api_call_count": 47
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 922,
+    "layers": {
+      "betterleaks": 10,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 912,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "written_by_commits": [
+    "d3f20ea0d239a421b8811be609954e7f79bff89d"
+  ]
+}

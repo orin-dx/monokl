@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01BHHdd7YH7juFUTVHBs7FVv",
+  "agent_id": "ac8c9226d9bdbd8ba",
+  "task_description": "Build definition and refs commands",
+  "token_usage": {
+    "input_tokens": 320,
+    "cache_creation_tokens": 505104,
+    "cache_read_tokens": 32537471,
+    "output_tokens": 149373,
+    "api_call_count": 160
+  },
+  "started_at": "2027-01-01T19:25:56.72837-08:00",
+  "completed_at": "2027-01-01T20:05:46.355325-08:00"
+}
