@@ -3,7 +3,7 @@
   "entries": [
     {
       "package": "cargo/monokl",
-      "targetVersion": "0.9.0",
+      "targetVersion": "0.10.0",
       "reasons": [
         {
           "kind": "changeset"
@@ -12,24 +12,14 @@
     }
   ],
   "consumedChangesets": [
-    ".changeset/bounded-ignore-files.md",
-    ".changeset/empty-search-total-count.md",
-    ".changeset/escape-hidden-characters.md",
-    ".changeset/exclusion-checks-matching-files-only.md",
-    ".changeset/faster-ranking-tokenizer.md",
-    ".changeset/hard-stop-after-timeout.md",
-    ".changeset/large-result-sets.md",
-    ".changeset/msrv-1-98.md",
-    ".changeset/nested-arrow-defaults.md",
-    ".changeset/open-only-regular-files.md",
-    ".changeset/parser-upgrade.md",
-    ".changeset/query-length-limit.md",
-    ".changeset/ranking-keeps-counts-not-tokens.md",
-    ".changeset/regex-size-limit.md",
-    ".changeset/search-matching-lines-only.md",
-    ".changeset/skip-test-directories-faster.md",
-    ".changeset/timeout-too-long.md",
-    ".changeset/unranked-path-order-hint.md"
+    ".changeset/count-skipped-symlinks.md",
+    ".changeset/count-tokens-command.md",
+    ".changeset/definition-refs-commands.md",
+    ".changeset/error-no-exit-code-line.md",
+    ".changeset/extract-command.md",
+    ".changeset/nested-rust-modules-memory.md",
+    ".changeset/no-row-floor.md",
+    ".changeset/symbols-command.md"
   ],
-  "digest": "761d1290169a228f077fb574288c5fb17a9cd31274c9c4dda13a81905077965c"
+  "digest": "c2ce6e8c487a32c0e9d69458588402ed01dad901f881bf947e9ccbeb8ef3dc98"
 }

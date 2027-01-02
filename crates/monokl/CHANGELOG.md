@@ -1,5 +1,66 @@
 # monokl
 
+## 0.10.0
+
+_2027-01-02 · [compare](https://github.com/orin-dx/monokl/compare/monokl@0.9.0...monokl@0.10.0)_
+
+### Minor Changes
+
+- **New `monokl count-tokens` command estimates what reading files would cost.** It counts one token per three bytes, the same estimate `--max-tokens` uses, so an agent can check a file's size against its budget before reading it. ([#161](https://github.com/orin-dx/monokl/pull/161))
+
+  - Pass files (`monokl count-tokens src/a.ts src/b.rs`) for one row each and a `totalTokens` line, or `--stdin` to count piped text.
+  - Files are counted by size and never read. A directory or other non-regular file is skipped and reported; a missing file fails with `error: not_found` and exit 1.
+- **New `monokl definition` and `monokl refs` commands find a name without a search.** `monokl definition NAME` lists the blocks that declare it and `monokl refs NAME` the lines that use it as an identifier, each with the file, line and the block that holds it. ([#167](https://github.com/orin-dx/monokl/pull/167))
+
+  - An agent that knows the name gets the answer in one small table: `monokl definition useCart src/`, then `monokl extract` on the row it needs.
+  - Both match by spelling, case included, and say so: they do not resolve imports or aliases, so two unrelated declarations with one name are both listed. `refs` skips comments and strings and lists uses in other blocks before the declaration itself.
+  - They read only the files whose text holds the name and keep no index. `--tests`, `--no-ignore`, `--language`, `--timeout`, `--max-tokens` and `--offset` work as for `search` and `symbols`.
+  - A name that is not found fails with `error: not_found` and exit 1, and a `help` line says how many files hold the text and what to try next.
+
+  **Breaking:** For library users: `FileAnalysis` has a new public field, `occurrences`, and `RustAnalyzer` is no longer `Copy`.
+- **An error on stderr no longer ends with an `exit_code: 1` line.** The line was always 1 and said nothing the `error:` line and the process exit status did not, so every error block is one line shorter. ([#165](https://github.com/orin-dx/monokl/pull/165))
+
+  - **What you see.** `error`, `message`, then `causes` and `help` when there are any. The process still exits 1 on an error and 2 on a bad command line.
+
+  **Breaking:** An error block ended with `exit_code: 1` and now has no such line.
+
+  **Action:** Read the exit status from the process, not from the text, and update anything that matches the exact error text.
+- **New `monokl extract` command prints the whole source of one block.** Name a function, class, method or type by `FILE:NAME`, or point at a line with `FILE:LINE`, and read just that block instead of the whole file. ([#161](https://github.com/orin-dx/monokl/pull/161))
+
+  - An agent reads the function a search row pointed at: `monokl extract src/cart.ts:totalPrice src/lib.rs:42`.
+  - A name several blocks declare, such as a Rust struct and its `impl`, prints each; a line prints the innermost block that holds it. Test code is included.
+  - `--max-tokens` (default 20,000) caps a page and `--offset N` prints the next one. A block is never cut.
+  - A name or line that matches no block, or a missing file, fails the command with `error: not_found` and exit 1. A directory, a file of another language or one over 4 MiB is skipped and reported in a `help` line.
+- **Deeply nested Rust modules no longer multiply memory.** `monokl search` and `monokl symbols` on a Rust file of inline modules nested inside each other now use about as much memory as on a flat file of the same size. ([#162](https://github.com/orin-dx/monokl/pull/162))
+
+  - A block kept its own copy of its text, and a module holds the text of every module inside it, so a 4 MiB file nested 168 deep peaked at 1.4 GiB. It now peaks near 215 MB, like a flat file.
+  - Output is unchanged.
+
+  **Breaking:** For library users: `CodeBlock::code` is now a `BlockCode`, which shares the file's text across its blocks, instead of a `String`. It reads as a `&str` through `Deref` and compares equal to strings; build one with `BlockCode::from` a string or `BlockCode::new` over a shared source.
+- **A search prints only the rows that reach the relevance cut.** A default `monokl search` answer is about 19% smaller in total (measured on 222 sample questions), with the same answers in it. ([#163](https://github.com/orin-dx/monokl/pull/163))
+
+  - **What changed.** Rows below `relevance` 30 are no longer printed to fill the first eight places. The top row is always printed, so a search that matches shows at least one row.
+  - **Getting them back.** The `help` line still counts the rows below the cut, and `--min-score 0` prints them.
+
+  **Breaking:** A search whose later rows scored below 30% of the top row printed up to eight rows and now prints only those at or above the cut. For library users: `budget::MIN_ROWS` is now 1.
+- **New `monokl symbols` command lists the declarations in files.** Pass one or more files and get each function, class, method, interface, type, struct, trait and impl they declare, with its line range, kind, holder and signature, in one compact table. ([#158](https://github.com/orin-dx/monokl/pull/158))
+
+  - An agent can see what a file holds without reading it: `monokl symbols src/cart.ts src/lib.rs`.
+  - It lists every named member too, short methods, fields and associated constants included, and what a namespace or nested module declares, in file and line order. A file named twice is listed once.
+  - `--tests` adds Rust items under `#[cfg(test)]` or `#[test]`. `--max-tokens` (default 20,000) caps a page and `--offset N` prints the next one.
+  - A directory, a file of another language or one over 4 MiB is skipped and reported in a `help` line. A file that does not exist fails the command (exit 1).
+
+  **Breaking:** For library users: `TsAnalyzer` and `RustAnalyzer` are no longer unit structs, so build them with `new()`, or with `every_declaration()` for the analyzers `monokl symbols` lists with.
+
+### Patch Changes
+
+- **Symlinks a search skips are now counted in the output.** Symlinks are still not followed, but they no longer vanish without a word. ([#157](https://github.com/orin-dx/monokl/pull/157))
+
+  - **What you see.** One `help` line, such as `2 symlinks skipped: not followed`, for links to files, to directories and to nothing alike.
+  - **Limits.** Only links the search reaches count: one inside a directory the search skips, such as an ignored or hidden one, is not. A search path that is itself a symlink is still followed.
+
+  For library users: `TextSearchResult` has a new field, `symlinks`.
+
 ## 0.9.0
 
 _2027-01-01 · [compare](https://github.com/orin-dx/monokl/compare/monokl@0.8.0...monokl@0.9.0)_
