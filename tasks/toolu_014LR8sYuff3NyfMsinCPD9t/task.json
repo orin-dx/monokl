@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_014LR8sYuff3NyfMsinCPD9t",
+  "agent_id": "a0e3ff76a21a7f376",
+  "task_description": "Find Rust items inside macro calls",
+  "token_usage": {
+    "input_tokens": 212,
+    "cache_creation_tokens": 184223,
+    "cache_read_tokens": 15078612,
+    "output_tokens": 57033,
+    "api_call_count": 106
+  },
+  "started_at": "2027-01-01T22:46:25.971603-08:00",
+  "completed_at": "2027-01-01T23:36:41.796574-08:00"
+}

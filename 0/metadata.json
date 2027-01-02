@@ -1,0 +1,114 @@
+{
+  "cli_version": "0.14.2-nightly.202612300615.dfdbf256a",
+  "checkpoint_id": "01MBATNRN2VTAZ7AQ8Q5HNHH22",
+  "session_id": "4d63c23c-6ff0-4d73-a10d-df32db6d5631",
+  "strategy": "manual-commit",
+  "created_at": "2027-01-02T09:11:28.307593Z",
+  "branch": "feat/search-path-signals",
+  "checkpoints_count": 1,
+  "save_step_count": 5,
+  "files_touched": [
+    "crates/monokl/src/pipeline/mod.rs",
+    "crates/monokl/src/rank/mod.rs"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-opus-5-5",
+  "turn_id": "0d74e91cb8ea",
+  "previous_checkpoint_id": "01MBAM10Y38P8K6MNK731XMJCK",
+  "checkpoint_transcript_start": 10581,
+  "transcript_lines_at_start": 10581,
+  "compact_transcript_start": 711,
+  "token_usage": {
+    "input_tokens": 6,
+    "cache_creation_tokens": 9483,
+    "cache_read_tokens": 405054,
+    "output_tokens": 1343,
+    "api_call_count": 3,
+    "subagent_tokens": {
+      "input_tokens": 286,
+      "cache_creation_tokens": 135494,
+      "cache_read_tokens": 24464467,
+      "output_tokens": 64678,
+      "api_call_count": 143
+    },
+    "subagent_tokens_complete": true
+  },
+  "session_token_usage": {
+    "input_tokens": 1020,
+    "cache_creation_tokens": 2353351,
+    "cache_read_tokens": 100222607,
+    "output_tokens": 261793,
+    "api_call_count": 475,
+    "subagent_tokens": {
+      "input_tokens": 5393,
+      "cache_creation_tokens": 12031487,
+      "cache_read_tokens": 424612844,
+      "output_tokens": 1697534,
+      "api_call_count": 2696
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 1079,
+    "layers": {
+      "betterleaks": 10,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 1069,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "session_metrics": {
+    "turn_count": 119
+  },
+  "summary": {
+    "intent": "Get Rust items declared inside macro wrappers (e.g. cfg_rt! { ... }) found by monokl's definition, refs, search, symbols and extract commands, fixing two tokio misses from #167, and then report status and pending merges.",
+    "outcome": "A subagent opened PR #170 (fix/rust-macro-items) which reparses item-position macro bodies as Rust items. Local `just ci` passed and the tokio misses are fixed, but CI on the PR was still running. The assistant trial-merged #169 with #170 without conflicts, removed the worktree, and asked whether to run the A/B pilot and the full capped run.",
+    "learnings": {
+      "repo": [
+        "Rust item analysis lives in crates/monokl/src/analysis/rust/parse.rs. Macro-wrapped items are handled by Walker::wrapped, and every range goes through Walker::at so offsets stay exact in the original file.",
+        "ADR 0005 requires block spans to nest or be disjoint, so a macro wrapper records no block of its own and its items take the wrapper's place. ADR 0004 sets the parse bounds: nesting::check on each body and MAX_REPARSED_LEN of 4 MiB per file.",
+        "Macro bodies that are not items (lazy_static! `static ref`, bitflags!, const_assert!, empty bodies) stay one macro block. Expression-position macros are never walked and macro_rules! bodies are not read.",
+        "thread_local! { static X } changed from one macro block to a `variable` block named X. Three existing tests expected the old shape.",
+        "Evaluation tooling: rg-compare.py (gate hit counts), agent-cost.py (answerable in one turn, median bytes) and ContextBench (61-task Rust subset).",
+        "`just ci` covers typos, fmt, clippy, nextest, doctests, deny, machete, zizmor, check-drift, changesets and coverage (98.43% of lines). A patch changeset is required, here .changeset/rust-macro-items.md.",
+        "The PR is linked to an Entire trail with `entire trail link`, and the PR body must keep both Entire markers."
+      ],
+      "code": [
+        {
+          "path": "crates/monokl/src/analysis/rust/parse.rs",
+          "finding": "Walker::wrapped reparses a macro call's token-tree text with SourceFile::parse and uses the result only when it has no errors and at least one item. A per-file reparse budget applies, and an over-budget wrapper falls back to a single macro block."
+        },
+        {
+          "path": "crates/monokl/tests/fixtures/symbols/macro_items.rs",
+          "finding": "New fixture covering cfg_rt!, nested cfg_net!{cfg_rt!{struct}}, cfg_rt! inside an impl, pin_project!, lazy_static!, const_assert! and println!/vec! in a function. All five commands have per-command tests against it."
+        }
+      ],
+      "workflow": [
+        "Tests were written first: 11 failed on main and all passed after the change.",
+        "Sandboxed ContextBench failed on `git checkout` in the shared cache, so it had to be rerun outside the sandbox.",
+        "Benchmarking on a machine loaded by other agents makes latency numbers noisy (+0.2 to +3 ms was treated as within noise).",
+        "The subagent hand-back was treated as a report, not user authority, and the assistant summarized it for the user."
+      ]
+    },
+    "friction": [
+      "The sandboxed ContextBench run failed on `git checkout` in the shared cache.",
+      "Latency could only be measured on a machine loaded by other agents, so results are noisy.",
+      "One agent-cost regression (206 to 205 of 222): the axum 'optional extractor' answer moved from row 3 to row 4 because the now-named composite_rejection! enum ranks 2nd.",
+      "The subagent left untracked target/rg-compare and target/contextbench symlinks in its worktree."
+    ],
+    "open_items": [
+      "CI on PR #170 had not finished (Test x2, Coverage and Entire Gates pending).",
+      "Latency on an idle machine has not been measured.",
+      "Macro bodies that parse as valid items but are not emitted as written by the macro would now be listed as declarations. None were seen in tokio or axum.",
+      "The ranking effect that moved the axum 'optional extractor' answer from row 3 to row 4 was intentionally left alone.",
+      "Awaiting the user's decision on running the A/B pilot (about $0.50) and the full 480-session Haiku 5.5 + Sonnet 5.5 run, capped at $75 and billed to the user's API key.",
+      "PRs waiting for the user to merge: monokl #159 (release 0.10.0), #169 (file-coverage ranking), #170 (Rust macro items) and lumen #8 (cost accounting). The buried-gold run is still in progress.",
+      "Temp files remain in /tmp/claude-501/macro-items/ (binaries, outputs, PR body)."
+    ]
+  }
+}
