@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_015DhPnJg7rB2DpymYLVrstz",
+  "agent_id": "a33013b8b51341e60",
+  "task_description": "Ship file-coverage ranking signal",
+  "token_usage": {
+    "input_tokens": 266,
+    "cache_creation_tokens": 237629,
+    "cache_read_tokens": 21748723,
+    "output_tokens": 68827,
+    "api_call_count": 132
+  },
+  "started_at": "2027-01-01T19:39:27.862999-08:00",
+  "completed_at": "2027-01-01T20:44:28.297311-08:00"
+}

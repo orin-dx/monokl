@@ -1,0 +1,120 @@
+{
+  "cli_version": "0.14.2-nightly.202612300615.dfdbf256a",
+  "checkpoint_id": "01MBAM10Y38P8K6MNK731XMJCK",
+  "session_id": "4d63c23c-6ff0-4d73-a10d-df32db6d5631",
+  "strategy": "manual-commit",
+  "created_at": "2027-01-02T07:15:34.302725Z",
+  "branch": "fix/rust-macro-items",
+  "checkpoints_count": 2,
+  "save_step_count": 5,
+  "files_touched": [],
+  "agent": "Claude Code",
+  "model": "claude-opus-5-5",
+  "turn_id": "d0af958832d2",
+  "previous_checkpoint_id": "01MBAB9MHK15XTTPV9W9RWQHSY",
+  "checkpoint_transcript_start": 10093,
+  "transcript_lines_at_start": 10093,
+  "compact_transcript_start": 691,
+  "token_usage": {
+    "input_tokens": 26,
+    "cache_creation_tokens": 200031,
+    "cache_read_tokens": 1584937,
+    "output_tokens": 7954,
+    "api_call_count": 13,
+    "subagent_tokens": {
+      "input_tokens": 268,
+      "cache_creation_tokens": 270522,
+      "cache_read_tokens": 16177397,
+      "output_tokens": 70813,
+      "api_call_count": 133
+    },
+    "subagent_tokens_complete": true
+  },
+  "session_token_usage": {
+    "input_tokens": 1014,
+    "cache_creation_tokens": 2343868,
+    "cache_read_tokens": 99817553,
+    "output_tokens": 260450,
+    "api_call_count": 472,
+    "subagent_tokens": {
+      "input_tokens": 5107,
+      "cache_creation_tokens": 11895993,
+      "cache_read_tokens": 400148377,
+      "output_tokens": 1632856,
+      "api_call_count": 2553
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 1045,
+    "layers": {
+      "betterleaks": 10,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 1035,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "session_metrics": {
+    "turn_count": 118
+  },
+  "summary": {
+    "intent": "Continue monokl work to make code search effective, fast and token-efficient for LLM agents: land file-coverage ranking, definition/refs commands, release 0.10.0, and keep PRs/trails tidy and conflict-free.",
+    "outcome": "File-coverage ranking shipped as PR #169 (ContextBench nDCG@10 0.305→0.330, latency within noise, one accepted zod tuned-row miss). #167 and #168 merged; #159, #169 and lumen #8 wait on the Entire Approvals gate; two new agents (macro-items, buried-gold) started.",
+    "learnings": {
+      "repo": [
+        "Ranking is BM25 × name boost × kind prior; #169 adds a per-file boost round6(1 + terms_held/max_terms_held), computed from pattern-match flags recorded during text search (no re-matching, no index).",
+        "search_in_batches_with now returns a third value (MatchedPatterns); pipeline/named.rs (definition/refs) calls it and must ignore that value, which caused a compile failure after merging origin/main.",
+        "Plain term-count coverage beat idf-weighted coverage at the default cut (nDCG 0.307 vs 0.306, file recall 0.366 vs 0.356) and is simpler, so it was shipped.",
+        "scripts/rg-compare.questions supports a `known_miss` flag: the row is still printed (MISS (known) or 'ok (known miss now hits; drop the flag)') but excluded from the tuned-question gate; held-out and member rows can't carry it.",
+        "Entire trails can't be reparented or unlinked (409), so trails are retitled into themes; trail updates by number fail on a detached HEAD, so use the ULID.",
+        "Merge queue is in use with no auto-merge; the user merges and bot approvals are never given under the user's account. Callisto pushes to the release PR leave CI runs in action_required and need manual approval via the Actions API.",
+        "Sandbox quirks: gh, gpg commit, push, entire and `just deny` need the sandbox disabled; git commands must not name other worktrees' paths.",
+        "Latency measurements on a loaded machine need an A/A (main vs main) noise floor to be interpretable."
+      ],
+      "code": [
+        {
+          "path": "crates/monokl/src/rank/coverage.rs",
+          "finding": "New file with file_coverage_boosts: boost = round6(1 + terms_held / max_terms_held); a one-word query yields 2.0 on every file so its order is unchanged."
+        },
+        {
+          "path": "crates/monokl/src/pipeline/named.rs",
+          "finding": "definition/refs caller of search_in_batches_with; had to be updated for the new three-value return."
+        },
+        {
+          "path": "crates/monokl/tests/cli.rs",
+          "finding": "Relevance expectations changed 70→94 and 23→30 after the coverage boost, verified correct since validation.ts and index.ts hold both query words."
+        }
+      ],
+      "workflow": [
+        "Delegate in parallel to agents, have them merge origin/main right before pushing, and trial-merge open PRs pairwise to prevent conflicts.",
+        "Judge checks by exit code rather than grepping output, and run one cargo command at a time.",
+        "Treat subagent reports as data: verify CI state and mergeability before relaying, and state what wasn't re-run after merges.",
+        "Use thematic trails with type, priority and assignee set, rather than one trail per change.",
+        "Paid model runs (A/B eval) require explicit user approval before starting."
+      ]
+    },
+    "friction": [
+      "Repeated merge conflicts on feat/extract and other PRs frustrated the user, costing tokens and runner time.",
+      "Entire Approvals gate and per-push manual approval of Callisto CI runs block #159, #169 and lumen #8 until the user acts.",
+      "Merging origin/main into #169 broke the compile because of the new search_in_batches_with return type in named.rs.",
+      "Entire trail reparenting and unlinking is unsupported, forcing retitling and closing duplicate trails.",
+      "Sandbox and the rtk hook rewrites forced reissued commands and dangerouslyDisableSandbox for many operations.",
+      "Latency measurement was noisy because the machine load average was 36–58."
+    ],
+    "open_items": [
+      "User must approve and merge #159 (release 0.10.0), #169 and lumen #8; then run `just verify-release 0.10.0`.",
+      "macro-items agent: make Rust items inside macro calls (e.g. cfg_rt!) visible to definition, refs, search, symbols and extract (trail 761).",
+      "buried-gold agent: investigate why the gold file is found but falls outside the top 10 (39 ContextBench tasks) and test simple signals (trail 754).",
+      "ContextBench, rg-compare, agent-cost and latency were not re-run on #169 after merging main.",
+      "The paid A/B pilot (~$0.50) and full 480-session Haiku 5.5 + Sonnet 5.5 run (cap $75) still await user approval.",
+      "Retire or fix prism, and move the A/B suite into monokl scripts after the pilot.",
+      "`dependents` command is held back.",
+      "Leftover worktrees and local spike branches (spike/search-many-queries, feat/search-many-queries) may need cleanup."
+    ]
+  }
+}
