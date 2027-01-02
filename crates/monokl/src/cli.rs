@@ -260,9 +260,9 @@ fn parse_snippet_lines(text: &str) -> Result<usize, String> {
     }
 }
 
-/// How long past its `--timeout` a search may run before [`run_process`] ends it. The search checks its deadline only
-/// between files and between batches, so a parse, an ignore file being compiled or an open that does not return can
-/// hold it past the deadline, and only ending the process stops work inside a dependency.
+/// How long past its `--timeout` a search, `definition` or `refs` may run before [`run_process`] ends it. Each checks its
+/// deadline only between files and between batches, so a parse, an ignore file being compiled or an open that does not
+/// return can hold it past the deadline, and only ending the process stops work inside a dependency.
 pub const HARD_STOP_GRACE: Duration = Duration::from_secs(5);
 
 /// Runs the command line with `args`, writing results to `out` and errors to `err`.
@@ -279,8 +279,8 @@ where
 
 /// [`run`] for the `monokl` process: the arguments it was started with, on stdout and stderr.
 ///
-/// A search still running [`HARD_STOP_GRACE`] after its `--timeout` ends the process: it prints a search with no rows and
-/// one `partial result` warning that says so, and exits 0 as an expired search does. Nothing is printed twice: whichever
+/// A search, `definition` or `refs` still running [`HARD_STOP_GRACE`] after its `--timeout` ends the process: it prints
+/// its output with no rows and one `partial result` warning that says so, and exits 0 as an expired one does. Nothing is printed twice: whichever
 /// of the search and the stop comes first prints, and the other does not. If the thread that would stop it cannot start,
 /// the search runs without it.
 #[must_use = "the exit code reports whether the command succeeded"]
@@ -305,18 +305,9 @@ where
     };
     match cli.command {
         Command::Search(args) => {
-            let watchdog = hard_stop.then(|| arm_hard_stop(&args)).flatten();
-            let result = run_search(&args);
-            if watchdog.is_some_and(|watchdog| !watchdog.claim()) {
-                // The watchdog is printing and ends the process.
-                loop {
-                    std::thread::park();
-                }
-            }
-            match result {
-                Ok(text) => exit_code(writeln!(out, "{text}"), ExitCode::SUCCESS),
-                Err(text) => exit_code(writeln!(err, "{text}"), ExitCode::FAILURE),
-            }
+            let stop =
+                || arm_hard_stop(timeout(&args), "search", |diagnostics| render_diagnostics_only(&args, diagnostics));
+            print_result(hard_stop.then(stop).flatten(), run_search(&args), out, err)
         }
         Command::Symbols(args) => match run_symbols(&args) {
             Ok(text) => exit_code(writeln!(out, "{text}"), ExitCode::SUCCESS),
@@ -331,14 +322,36 @@ where
             Err(text) => exit_code(writeln!(err, "{text}"), ExitCode::FAILURE),
         },
         Command::LanguageRules => exit_code(writeln!(out, "{}", language_rules_json()), ExitCode::SUCCESS),
-        Command::Definition(args) => match run_definition(&args) {
-            Ok(text) => exit_code(writeln!(out, "{text}"), ExitCode::SUCCESS),
-            Err(text) => exit_code(writeln!(err, "{text}"), ExitCode::FAILURE),
-        },
-        Command::Refs(args) => match run_refs(&args) {
-            Ok(text) => exit_code(writeln!(out, "{text}"), ExitCode::SUCCESS),
-            Err(text) => exit_code(writeln!(err, "{text}"), ExitCode::FAILURE),
-        },
+        Command::Definition(args) => {
+            let stop = || {
+                arm_hard_stop(args.lookup.timeout(), "lookup", |diagnostics| definition_stopped(&args, &diagnostics))
+            };
+            print_result(hard_stop.then(stop).flatten(), run_definition(&args), out, err)
+        }
+        Command::Refs(args) => {
+            let stop =
+                || arm_hard_stop(args.lookup.timeout(), "lookup", |diagnostics| refs_stopped(&args, &diagnostics));
+            print_result(hard_stop.then(stop).flatten(), run_refs(&args), out, err)
+        }
+    }
+}
+
+/// Prints a command's `result`, unless its `watchdog` already stopped it: then this thread waits for the watchdog,
+/// which is printing and ends the process.
+fn print_result(
+    watchdog: Option<Watchdog>,
+    result: Result<String, String>,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> ExitCode {
+    if watchdog.is_some_and(|watchdog| !watchdog.claim()) {
+        loop {
+            std::thread::park();
+        }
+    }
+    match result {
+        Ok(text) => exit_code(writeln!(out, "{text}"), ExitCode::SUCCESS),
+        Err(text) => exit_code(writeln!(err, "{text}"), ExitCode::FAILURE),
     }
 }
 
@@ -568,23 +581,45 @@ fn relativize_all<'a>(blocks: impl Iterator<Item = &'a mut CodeBlock>, diagnosti
     }
 }
 
-/// Starts the watchdog that ends a search [`HARD_STOP_GRACE`] after its timeout, or none when it has no timeout.
-fn arm_hard_stop(args: &SearchArgs) -> Option<Watchdog> {
-    let timeout = timeout(args)?;
+/// Starts the watchdog that ends a command [`HARD_STOP_GRACE`] after its timeout, printing what `render` makes of the
+/// stop's warning, or none when it has no timeout. `what` names the command in the warning.
+fn arm_hard_stop(
+    timeout: Option<Duration>,
+    what: &str,
+    render: impl FnOnce(Vec<Diagnostic>) -> String,
+) -> Option<Watchdog> {
+    let timeout = timeout?;
     let after = timeout.checked_add(HARD_STOP_GRACE)?;
-    let message = hard_stop_message(timeout);
-    let text = render_diagnostics_only(args, vec![Diagnostic { kind: DiagnosticKind::Warning, path: None, message }]);
+    let text = render(hard_stop_diagnostics(timeout, what));
     Watchdog::arm(after, text, std::io::stdout(), || std::process::exit(0))
 }
 
-/// The warning of a search that [`arm_hard_stop`]'s watchdog stopped.
-fn hard_stop_message(timeout: Duration) -> String {
-    format!(
-        "partial result: {} s timeout expired and the search was still running {} s later, so it was stopped and none \
+/// The one warning of a command that [`arm_hard_stop`]'s watchdog stopped.
+fn hard_stop_diagnostics(timeout: Duration, what: &str) -> Vec<Diagnostic> {
+    let message = format!(
+        "partial result: {} s timeout expired and the {what} was still running {} s later, so it was stopped and none \
          of what it found is shown; a file it was reading or parsing did not return",
         timeout.as_secs_f64(),
         HARD_STOP_GRACE.as_secs()
-    )
+    );
+    vec![Diagnostic { kind: DiagnosticKind::Warning, path: None, message }]
+}
+
+/// A `definition` page with no rows, only `diagnostics`.
+fn definition_stopped(args: &DefinitionArgs, diagnostics: &[Diagnostic]) -> String {
+    render_definition(&SymbolsPage { rows: &[], total: 0, offset: args.lookup.offset, diagnostics }, &args.name)
+}
+
+/// A `refs` page with no rows, only `diagnostics`.
+fn refs_stopped(args: &RefsArgs, diagnostics: &[Diagnostic]) -> String {
+    render_refs(&RefsPage {
+        name: &args.name,
+        rows: &[],
+        total: 0,
+        offset: args.lookup.offset,
+        test_refs_left_out: 0,
+        diagnostics,
+    })
 }
 
 /// A search's output with no rows, only `diagnostics`.
@@ -718,15 +753,40 @@ mod tests {
             | Command::Refs(_) => None,
         }
         .unwrap();
-        let message = hard_stop_message(Duration::from_millis(500));
-        let text =
-            render_diagnostics_only(&args, vec![Diagnostic { kind: DiagnosticKind::Warning, path: None, message }]);
+        let text = render_diagnostics_only(&args, hard_stop_diagnostics(Duration::from_millis(500), "search"));
         assert_eq!(
             text,
             "search: []\ntotalCount: 0\nhelp[2]: \"partial result: 0.5 s timeout expired and the search was still running 5 s later, so it \
              was stopped and none of what it found is shown; a file it was reading or parsing did not return\",\"only \
              declarations and the members of their classes, objects, impls and traits are searched; for text in tests, \
              calls or config try rg\""
+        );
+    }
+
+    #[test]
+    fn the_hard_stop_prints_an_empty_definition_and_refs_page_marked_as_a_partial_result() {
+        let diagnostics = hard_stop_diagnostics(Duration::from_millis(500), "lookup");
+        let stopped = |argv: &[&str]| match Cli::try_parse_from(argv).unwrap().command {
+            Command::Definition(args) => definition_stopped(&args, &diagnostics),
+            Command::Refs(args) => refs_stopped(&args, &diagnostics),
+            Command::Search(_)
+            | Command::Symbols(_)
+            | Command::Extract(_)
+            | Command::CountTokens(_)
+            | Command::LanguageRules => String::new(),
+        };
+        let warning = "partial result: 0.5 s timeout expired and the lookup was still running 5 s later, so it was \
+                       stopped and none of what it found is shown; a file it was reading or parsing did not return";
+        assert_eq!(
+            stopped(&["monokl", "definition", "alpha", "--timeout", "0.5"]),
+            format!("definition: []\ntotalCount: 0\nhelp[1]: \"{warning}\"")
+        );
+        assert_eq!(
+            stopped(&["monokl", "refs", "alpha", "--timeout", "0.5"]),
+            format!(
+                "refs: []\ntotalCount: 0\nhelp[2]: \"matched by name, not resolved; uses in other blocks first, then \
+                 top-level lines, then inside `alpha` itself\",\"{warning}\""
+            )
         );
     }
 
