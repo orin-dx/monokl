@@ -27,9 +27,10 @@ const LANGUAGES: [Language; 2] = [Language::TypeScript, Language::JavaScript];
 /// assert!(analyzer.supports(Utf8Path::new("src/app.tsx")));
 /// assert!(!analyzer.supports(Utf8Path::new("types/global.d.ts")));
 /// ```
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct TsAnalyzer {
     every_declaration: bool,
+    occurrences_of: Option<Arc<str>>,
 }
 
 impl TsAnalyzer {
@@ -45,7 +46,7 @@ impl TsAnalyzer {
     /// ```
     #[must_use]
     pub const fn new() -> Self {
-        Self { every_declaration: false }
+        Self { every_declaration: false, occurrences_of: None }
     }
 
     /// Creates an analyzer that also extracts a block for each named declaration those blocks hold, for a listing of
@@ -72,7 +73,29 @@ impl TsAnalyzer {
     /// ```
     #[must_use]
     pub const fn every_declaration() -> Self {
-        Self { every_declaration: true }
+        Self { every_declaration: true, occurrences_of: None }
+    }
+
+    /// This analyzer, also recording in [`FileAnalysis::occurrences`] where `name` is used as an identifier: a
+    /// reference, a binding, a property or member name, a label, a JSX tag or attribute name; never a comment, a string,
+    /// template text or JSX text. It is matched by spelling, not resolved, so a local that shadows a declaration counts
+    /// too.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use camino::Utf8Path;
+    /// use monokl::analysis::LanguageAnalyzer;
+    /// use monokl::analysis::ts::TsAnalyzer;
+    ///
+    /// let source = "// total\nconst total = 'total';\n".to_owned();
+    /// let analysis = TsAnalyzer::new().with_occurrences_of("total").analyze(Utf8Path::new("a.ts"), source)?;
+    /// assert_eq!(analysis.occurrences, [15..20]);
+    /// # Ok::<(), monokl::error::MonoklError>(())
+    /// ```
+    #[must_use]
+    pub fn with_occurrences_of(self, name: &str) -> Self {
+        Self { occurrences_of: Some(Arc::from(name)), ..self }
     }
 }
 
@@ -86,9 +109,9 @@ impl LanguageAnalyzer for TsAnalyzer {
     }
 
     fn analyze(&self, path: &Utf8Path, source: String) -> Result<Arc<FileAnalysis>> {
-        let parse::Extraction { blocks, had_parse_errors, degradation } =
-            parse::extract(path, &source, self.every_declaration);
-        Ok(Arc::new(FileAnalysis { had_parse_errors, degradation, blocks, test_blocks: Vec::new() }))
+        let parse::Extraction { blocks, had_parse_errors, degradation, occurrences } =
+            parse::extract(path, &source, self.every_declaration, self.occurrences_of.as_deref());
+        Ok(Arc::new(FileAnalysis { had_parse_errors, degradation, blocks, test_blocks: Vec::new(), occurrences }))
     }
 }
 

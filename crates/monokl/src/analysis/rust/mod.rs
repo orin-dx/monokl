@@ -28,9 +28,10 @@ const LANGUAGES: [Language; 1] = [Language::Rust];
 /// assert!(analyzer.supports(Utf8Path::new("src/lib.rs")));
 /// assert!(!analyzer.supports(Utf8Path::new("src/app.ts")));
 /// ```
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct RustAnalyzer {
     every_declaration: bool,
+    occurrences_of: Option<Arc<str>>,
 }
 
 impl RustAnalyzer {
@@ -46,7 +47,7 @@ impl RustAnalyzer {
     /// ```
     #[must_use]
     pub const fn new() -> Self {
-        Self { every_declaration: false }
+        Self { every_declaration: false, occurrences_of: None }
     }
 
     /// Creates an analyzer that also extracts a block for every named member of an `impl` or trait, for a listing of
@@ -71,7 +72,28 @@ impl RustAnalyzer {
     /// ```
     #[must_use]
     pub const fn every_declaration() -> Self {
-        Self { every_declaration: true }
+        Self { every_declaration: true, occurrences_of: None }
+    }
+
+    /// This analyzer, also recording in [`FileAnalysis::occurrences`] where `name` is used as an identifier: each
+    /// identifier token spelled `name` (or `r#name`), in code, paths, patterns and macro arguments, never in a comment
+    /// or a string. It is matched by spelling, not resolved, so a local variable that shadows an item counts too.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use camino::Utf8Path;
+    /// use monokl::analysis::LanguageAnalyzer;
+    /// use monokl::analysis::rust::RustAnalyzer;
+    ///
+    /// let source = "// total\nfn total() -> u64 { total() }\n".to_owned();
+    /// let analysis = RustAnalyzer::new().with_occurrences_of("total").analyze(Utf8Path::new("a.rs"), source)?;
+    /// assert_eq!(analysis.occurrences, [12..17, 29..34]);
+    /// # Ok::<(), monokl::error::MonoklError>(())
+    /// ```
+    #[must_use]
+    pub fn with_occurrences_of(self, name: &str) -> Self {
+        Self { occurrences_of: Some(Arc::from(name)), ..self }
     }
 }
 
@@ -85,9 +107,9 @@ impl LanguageAnalyzer for RustAnalyzer {
     }
 
     fn analyze(&self, path: &Utf8Path, source: String) -> Result<Arc<FileAnalysis>> {
-        let parse::Extraction { blocks, test_blocks, had_parse_errors, degradation } =
-            parse::extract(path, &source, self.every_declaration);
-        Ok(Arc::new(FileAnalysis { had_parse_errors, degradation, blocks, test_blocks }))
+        let parse::Extraction { blocks, test_blocks, had_parse_errors, degradation, occurrences } =
+            parse::extract(path, &source, self.every_declaration, self.occurrences_of.as_deref());
+        Ok(Arc::new(FileAnalysis { had_parse_errors, degradation, blocks, test_blocks, occurrences }))
     }
 }
 

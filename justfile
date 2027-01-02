@@ -114,6 +114,18 @@ contextbench *args:
     python3 -I scripts/test_contextbench.py
     python3 -I scripts/contextbench.py {{ args }}
 
+# Headless-agent A/B on 30 pinned ContextBench localization tasks: arm A has Read/Grep/Glob, arm B adds Bash limited to `monokl`; file, block and line F1, tokens by cache tier, cost, turns and tool calls. Defaults to the $0 fixture driver (a scripted agent, synthetic tokens). Needs network on first use and `rg`; on demand.
+agent-ab *args:
+    cargo build --release -q
+    python3 -I scripts/test_agent_ab.py
+    python3 -I scripts/agent-ab.py --driver fixture {{ args }}
+
+# The same A/B with real `claude -p --bare` sessions. BILLS the Console org of ANTHROPIC_API_KEY, up to max_usd in total, e.g. `just agent-ab-paid 150 --tasks ru-sharkdp__fd-3d14ae47 --runs 1`. On demand, never in CI.
+agent-ab-paid max_usd *args:
+    cargo build --release -q
+    python3 -I scripts/test_agent_ab.py
+    python3 -I scripts/agent-ab.py --driver claude --i-understand-this-bills --max-total-usd {{ max_usd }} {{ args }}
+
 # Time and peak memory of `monokl search` against ripgrep on pinned repos and a stress set. Warm cache; needs network and `rg`; on demand.
 bench *args:
     cargo build --release -q

@@ -1,6 +1,7 @@
 //! Everything extracted from one source file.
 
 use std::fmt;
+use std::ops::Range;
 
 use crate::types::CodeBlock;
 
@@ -72,6 +73,11 @@ pub struct FileAnalysis {
     /// Blocks of test-only code (Rust `#[cfg(test)]` and `#[test]` items), kept apart from `blocks` so a search can leave
     /// them out. Empty for a language with no such code.
     pub test_blocks: Vec<CodeBlock>,
+    /// The byte spans of the identifiers spelled like the name the analyzer was built to find, in source order, never
+    /// one inside a comment or a string: the analyzers' `with_occurrences_of`. Empty when it was built without one, or
+    /// when the file's content is missing (see [`degradation`](Self::degradation)). Spans are offsets of the analyzed
+    /// text, as [`CodeBlock::span`] is.
+    pub occurrences: Vec<Range<usize>>,
 }
 
 #[cfg(test)]

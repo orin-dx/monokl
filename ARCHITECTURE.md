@@ -52,7 +52,7 @@ Nothing below is built. Each is a design in `docs/spec/`.
 
 - **Cache.** An in-memory and disk cache of per-file analyses, keyed by content hash. Search is stateless today, and the design is in [cache-architecture.md](docs/architecture/cache-architecture.md).
 - **Workspace index.** A `WorkspaceEnricher` layer would fold per-file analyses into an import graph and a symbol index without re-parsing. It needs the dependency and symbol output that was deleted because no command read it.
-- **More commands.** `refs`, `definition` and `dependents`, which the index would serve. `symbols` and `extract` are built without one: they analyze the files they are given.
+- **More commands.** `dependents`, and binding-resolved `refs` and `definition`, which the index would serve. `symbols` and `extract` are built without one: they analyze the files they are given. `refs` and `definition` are built name-matched without one: the text search finds the files that hold the name and only those are analyzed.
 - **Library session API.** A `Workspace` opened once, with snapshots and provenance, for embedders. See [`08-library-session-api.md`](docs/spec/08-library-session-api.md).
 - **Per-operation precision.** A `CapabilityPrecision` level per analyzer operation, once a command needs to gate on it.
 - **More languages.** Python, Go and Java. The registry takes a new analyzer without changing the pipeline.

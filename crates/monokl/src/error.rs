@@ -5,7 +5,7 @@
 use camino::Utf8PathBuf;
 
 use crate::file_io::FileIoError;
-use crate::types::BlockTarget;
+use crate::types::{BlockTarget, NameLookup};
 
 /// Errors produced by monokl.
 #[derive(Debug, thiserror::Error)]
@@ -48,6 +48,13 @@ pub enum MonoklError {
     /// `path` is the file as the target spelled it, not its canonical path.
     #[error("no block {target} in {path}")]
     BlockNotFound { path: Utf8PathBuf, target: BlockTarget },
+
+    /// `definition` or `refs` found nothing for a name in a lookup that read every file it meant to.
+    ///
+    /// `files_mentioning` counts the files whose text holds the name anyway: in a comment, a string, an import, or a
+    /// declaration the analyzers do not list.
+    #[error("no {lookup} `{name}` found")]
+    NameNotFound { name: String, lookup: NameLookup, files_mentioning: u64 },
 }
 
 /// The crate-wide result type.
@@ -110,5 +117,15 @@ mod tests {
         let line = std::num::NonZeroUsize::MIN.saturating_add(6);
         let numbered = MonoklError::BlockNotFound { path: "src/a.ts".into(), target: BlockTarget::Line(line) };
         assert_eq!(numbered.to_string(), "no block at line 7 in src/a.ts");
+    }
+
+    #[test]
+    fn name_not_found_display_names_what_was_looked_for() {
+        let declaration =
+            MonoklError::NameNotFound { name: "price".into(), lookup: NameLookup::Declaration, files_mentioning: 2 };
+        assert_eq!(declaration.to_string(), "no declaration named `price` found");
+        let identifier =
+            MonoklError::NameNotFound { name: "price".into(), lookup: NameLookup::Identifier, files_mentioning: 0 };
+        assert_eq!(identifier.to_string(), "no identifier `price` found");
     }
 }

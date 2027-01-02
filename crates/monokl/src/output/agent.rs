@@ -7,7 +7,7 @@ use michi::toon::Value;
 
 use super::sanitize;
 use crate::error::MonoklError;
-use crate::types::{CodeBlock, Diagnostic, RankedBlock, SearchResponse};
+use crate::types::{CodeBlock, Diagnostic, RankedBlock, Reference, SearchResponse};
 
 /// A text cell, with each character a reader cannot see or a terminal acts on shown as an escape and added to
 /// `escaped` (see [`sanitize::escape`]). Every text cell of a row goes through here, so none can skip the escape.
@@ -404,25 +404,50 @@ pub struct SymbolsPage<'a> {
 pub fn render_symbols(page: &SymbolsPage<'_>) -> String {
     let mut escaped = 0;
     let rows: Vec<Vec<Value>> = page.rows.iter().map(|block| symbol_row(block, &mut escaped).to_vec()).collect();
-    render_block_page("symbols", &SYMBOLS_FIELDS, rows, page, escaped, DEFAULT_TRUNCATE_CELLS)
+    let table = BlockTable { command: "symbols", fields: &SYMBOLS_FIELDS, rows, cell_limit: DEFAULT_TRUNCATE_CELLS };
+    render_block_page(table, page, escaped, Vec::new())
 }
 
-/// A page of block `rows` as a TOON table of `fields` under `command`, with string cells cut at `cell_limit` chars,
-/// followed by the count, the paging hint and the diagnostics. `escaped` arrives holding the escapes in the rows.
-fn render_block_page(
-    command: &str,
-    fields: &[&str],
+/// The table a block listing prints: its rows, under `command`, in `fields`, with string cells cut at `cell_limit`
+/// chars.
+struct BlockTable<'a> {
+    command: &'a str,
+    fields: &'a [&'a str],
     rows: Vec<Vec<Value>>,
-    page: &SymbolsPage<'_>,
-    mut escaped: usize,
     cell_limit: usize,
+}
+
+/// A page of block rows as a TOON table, followed by the count, the paging hint, the `notes` and the diagnostics.
+/// `escaped` arrives holding the escapes in the rows and the notes.
+fn render_block_page(table: BlockTable<'_>, page: &SymbolsPage<'_>, escaped: usize, notes: Vec<String>) -> String {
+    let listing = Listing { shown: page.rows.len(), total: page.total, offset: page.offset };
+    render_listing(table, listing, page.diagnostics, escaped, notes)
+}
+
+/// Where a page sits in a listing: how many rows it shows, how many the listing has and how many come before it.
+#[derive(Clone, Copy)]
+struct Listing {
+    shown: usize,
+    total: usize,
+    offset: usize,
+}
+
+/// [`render_block_page`] for rows of any kind, placed by `listing`.
+fn render_listing(
+    table: BlockTable<'_>,
+    listing: Listing,
+    diagnostics: &[Diagnostic],
+    mut escaped: usize,
+    notes: Vec<String>,
 ) -> String {
+    let BlockTable { command, fields, rows, cell_limit } = table;
     let fields = fields.iter().map(|field| (*field).to_owned()).collect();
-    let section = michi::Section::toon(command, fields, rows).total_count(Some(page.total));
-    let shown = michi::TruncationOutcome::new(page.rows.iter().collect(), page.total);
-    let mut hints: Vec<michi::Hint> = shown.hint(symbols_guidance(page)).into_iter().collect();
+    let section = michi::Section::toon(command, fields, rows).total_count(Some(listing.total));
+    let shown = michi::TruncationOutcome::new(vec![(); listing.shown], listing.total);
+    let mut hints: Vec<michi::Hint> = shown.hint(symbols_guidance(listing)).into_iter().collect();
+    hints.extend(notes.into_iter().map(michi::Hint::new));
     hints.extend(
-        diagnostic_lines(page.diagnostics)
+        diagnostic_lines(diagnostics)
             .into_iter()
             .map(|line| michi::Hint::new(sanitize::escape(&line, &mut escaped).into_owned())),
     );
@@ -439,8 +464,8 @@ fn render_block_page(
 /// What the hint under a cut symbols page tells a reader to do to see more: the next `--offset`, or `--max-tokens` when
 /// the next row alone is larger than the budget. A page that reaches the last row says so, since only earlier rows
 /// were left out.
-fn symbols_guidance(page: &SymbolsPage<'_>) -> String {
-    let shown = page.rows.len();
+fn symbols_guidance(page: Listing) -> String {
+    let shown = page.shown;
     let end = page.offset.saturating_add(shown);
     if shown == 0 && page.offset >= page.total {
         format!("offset {} is past the last of {} rows", page.offset, page.total)
@@ -483,6 +508,159 @@ pub fn extract_row_texts(blocks: &[CodeBlock]) -> Vec<String> {
     texts
 }
 
+const DEFINITION_FIELDS: [&str; 6] = ["file", "lineStart", "lineEnd", "nodeKind", "parent", "symbolSignature"];
+
+/// The most rows one definition table can print, for the reason [`MAX_ROWS`] gives.
+pub const MAX_DEFINITION_ROWS: usize = michi::toon::MAX_CELLS / DEFINITION_FIELDS.len();
+
+/// The cells of one definition row: a symbols row without the name, which every row shares. `escaped` counts the
+/// characters shown as escapes.
+fn definition_row(block: &CodeBlock, escaped: &mut usize) -> [Value; 6] {
+    [
+        text_cell(block.file.as_str(), escaped),
+        Value::from(block.line_start),
+        Value::from(block.line_end),
+        text_cell(block.node_kind.as_str(), escaped),
+        parent_cell(block.parent.as_ref(), escaped),
+        opt_cell(signature_cell(block).as_deref(), escaped),
+    ]
+}
+
+/// The line `monokl definition` prints for each of `blocks`, as [`symbol_row_texts`] does for symbols.
+pub fn definition_row_texts(blocks: &[CodeBlock]) -> Vec<String> {
+    let mut escaped = 0;
+    let mut texts = Vec::with_capacity(blocks.len());
+    for chunk in blocks.chunks(MAX_DEFINITION_ROWS) {
+        let rows = chunk.iter().map(|block| definition_row(block, &mut escaped).to_vec()).collect();
+        texts.extend(row_lines("definition", &DEFINITION_FIELDS, rows, DEFAULT_TRUNCATE_CELLS));
+    }
+    texts
+}
+
+/// The most distinct `FILE:NAME` targets the extract hint spells out; past it the hint shows the shape instead, so the
+/// hint never costs more than the rows it follows.
+const EXTRACT_HINT_TARGETS: usize = 3;
+
+/// `text` as one shell word: as it is when it holds only characters no shell reads specially, else in single quotes.
+fn shell_word(text: &str) -> String {
+    let plain = |ch: char| ch.is_ascii_alphanumeric() || "_-./:@%+,".contains(ch);
+    if !text.is_empty() && text.chars().all(plain) {
+        text.to_owned()
+    } else {
+        format!("'{}'", text.replace('\'', r"'\''"))
+    }
+}
+
+/// Renders a page of the blocks that declare `name` as a TOON table of where each starts and ends, its kind, holder and
+/// signature, followed by the count, the paging hint, the `monokl extract` command that prints the page's blocks whole,
+/// and the diagnostics. Escapes are as in [`render_search`].
+pub fn render_definition(page: &SymbolsPage<'_>, name: &str) -> String {
+    let mut escaped = 0;
+    let rows: Vec<Vec<Value>> = page.rows.iter().map(|block| definition_row(block, &mut escaped).to_vec()).collect();
+    let mut targets: Vec<String> = Vec::new();
+    for block in page.rows {
+        let target = shell_word(&format!("{}:{name}", block.file));
+        if !targets.contains(&target) {
+            targets.push(target);
+        }
+    }
+    let extract = if targets.is_empty() {
+        None
+    } else if targets.len() <= EXTRACT_HINT_TARGETS {
+        Some(format!("whole code: monokl extract {}", targets.join(" ")))
+    } else {
+        Some(format!("whole code: monokl extract {}", shell_word(&format!("FILE:{name}"))))
+    };
+    let notes = extract.map(|note| sanitize::escape(&note, &mut escaped).into_owned()).into_iter().collect();
+    let table =
+        BlockTable { command: "definition", fields: &DEFINITION_FIELDS, rows, cell_limit: DEFAULT_TRUNCATE_CELLS };
+    render_block_page(table, page, escaped, notes)
+}
+
+const REF_FIELDS: [&str; 4] = ["file", "line", "block", "text"];
+
+/// The most rows one refs table can print, for the reason [`MAX_ROWS`] gives.
+pub const MAX_REF_ROWS: usize = michi::toon::MAX_CELLS / REF_FIELDS.len();
+
+/// How many characters of a line a refs row shows before the first use of the name, when the line is longer than a
+/// snippet line, so the use is in view on a minified line too.
+const REF_LEAD_CHARS: usize = 40;
+
+/// The `text` cell of a reference: its line without the indentation, or for a line longer than [`SNIPPET_LINE_CHARS`]
+/// that many characters around the first use, with `…` where the line goes on.
+fn ref_text(reference: &Reference) -> String {
+    let line: &str = &reference.text;
+    let indent = line.len() - line.trim_start().len();
+    let text = line.trim();
+    let before = text.get(..reference.column.saturating_sub(indent)).map_or(0, |head| head.chars().count());
+    let total = text.chars().count();
+    if total <= SNIPPET_LINE_CHARS {
+        return text.to_owned();
+    }
+    let start = before.saturating_sub(REF_LEAD_CHARS).min(total - SNIPPET_LINE_CHARS);
+    let shown: String = text.chars().skip(start).take(SNIPPET_LINE_CHARS).collect();
+    let (lead, tail) = (if start > 0 { "…" } else { "" }, if start + SNIPPET_LINE_CHARS < total { "…" } else { "" });
+    format!("{lead}{shown}{tail}")
+}
+
+/// The cells of one refs row; `escaped` counts the characters shown as escapes.
+fn ref_row(reference: &Reference, escaped: &mut usize) -> [Value; 4] {
+    [
+        text_cell(reference.file.as_str(), escaped),
+        Value::from(reference.line),
+        parent_cell(reference.block.as_ref(), escaped),
+        text_cell(&ref_text(reference), escaped),
+    ]
+}
+
+/// The line `monokl refs` prints for each of `references`, as [`symbol_row_texts`] does for symbols.
+pub fn ref_row_texts(references: &[Reference]) -> Vec<String> {
+    let mut escaped = 0;
+    let mut texts = Vec::with_capacity(references.len());
+    for chunk in references.chunks(MAX_REF_ROWS) {
+        let rows = chunk.iter().map(|reference| ref_row(reference, &mut escaped).to_vec()).collect();
+        texts.extend(row_lines("refs", &REF_FIELDS, rows, DEFAULT_TRUNCATE_CELLS));
+    }
+    texts
+}
+
+/// One page of a refs listing, as the CLI cut it.
+#[derive(Debug, Clone, Copy)]
+pub struct RefsPage<'a> {
+    /// The name the references use.
+    pub name: &'a str,
+    /// The rows of the page.
+    pub rows: &'a [Reference],
+    /// How many references the listing has, over every page.
+    pub total: usize,
+    /// How many references come before the page.
+    pub offset: usize,
+    /// How many lines in test code were left out.
+    pub test_refs_left_out: usize,
+    /// What was skipped or only partly understood.
+    pub diagnostics: &'a [Diagnostic],
+}
+
+/// Renders a page of references as a TOON table of each line's file, number, block and text, followed by the count,
+/// the paging hint, how they were matched and ordered, the lines left out in test code and the diagnostics. Escapes
+/// are as in [`render_search`].
+pub fn render_refs(page: &RefsPage<'_>) -> String {
+    let mut escaped = 0;
+    let rows: Vec<Vec<Value>> = page.rows.iter().map(|reference| ref_row(reference, &mut escaped).to_vec()).collect();
+    let mut notes = vec![format!(
+        "matched by name, not resolved; uses in other blocks first, then top-level lines, then inside `{}` itself",
+        page.name
+    )];
+    if page.test_refs_left_out > 0 {
+        let n = page.test_refs_left_out;
+        notes.push(format!("{n} more {} in test code: --tests", if n == 1 { "line" } else { "lines" }));
+    }
+    let notes = notes.into_iter().map(|note| sanitize::escape(&note, &mut escaped).into_owned()).collect();
+    let listing = Listing { shown: page.rows.len(), total: page.total, offset: page.offset };
+    let table = BlockTable { command: "refs", fields: &REF_FIELDS, rows, cell_limit: DEFAULT_TRUNCATE_CELLS };
+    render_listing(table, listing, page.diagnostics, escaped, notes)
+}
+
 /// Renders `monokl count-tokens`: a TOON table of each file, `null` for standard input, and its estimated tokens, the
 /// total over them, then one line per diagnostic. Escapes are as in [`render_search`].
 pub fn render_token_counts(counts: &[(Option<&Utf8Path>, usize)], diagnostics: &[Diagnostic]) -> String {
@@ -512,7 +690,8 @@ pub fn render_token_counts(counts: &[(Option<&Utf8Path>, usize)], diagnostics: &
 pub fn render_extract(page: &SymbolsPage<'_>) -> String {
     let mut escaped = 0;
     let rows: Vec<Vec<Value>> = page.rows.iter().map(|block| extract_row(block, &mut escaped).to_vec()).collect();
-    render_block_page("extract", &EXTRACT_FIELDS, rows, page, escaped, usize::MAX)
+    let table = BlockTable { command: "extract", fields: &EXTRACT_FIELDS, rows, cell_limit: usize::MAX };
+    render_block_page(table, page, escaped, Vec::new())
 }
 
 #[cfg(test)]
@@ -1604,6 +1783,40 @@ fn cut_long_cause_lines(full: &michi::DomainError) -> michi::DomainError {
     cut_err
 }
 
+/// What to try after a lookup found no declaration or identifier `name`, by what the files that hold its text can still
+/// tell.
+fn name_not_found_hint(name: &str, lookup: crate::types::NameLookup, files_mentioning: u64) -> String {
+    use crate::types::NameLookup;
+    let files = if files_mentioning == 1 { "file holds" } else { "files hold" };
+    match (lookup, files_mentioning) {
+        (NameLookup::Declaration | NameLookup::Identifier, 0) => format!(
+            "no file holds `{name}`: names are case-sensitive and test files are read only with --tests; monokl \
+             search {name} finds similar names"
+        ),
+        (NameLookup::Declaration, n) => format!(
+            "{n} {files} `{name}` but none declares it: an import, a parameter or a variable inside a function is not \
+             listed; monokl refs {name} shows where it is used"
+        ),
+        (NameLookup::Identifier, n) => {
+            format!("{n} {files} `{name}` only in comments or strings; rg -nw {name} shows the lines")
+        }
+    }
+}
+
+/// An error with `diagnostics` as hints after its own, for a lookup that found nothing and also skipped or only partly
+/// read some files, since those may be why.
+pub fn render_error_with_diagnostics(error: &MonoklError, diagnostics: &[Diagnostic]) -> String {
+    let mut domain_err = error.to_domain_error();
+    let mut escaped = 0;
+    for line in diagnostic_lines(diagnostics) {
+        domain_err = domain_err.hint(sanitize::escape(&line, &mut escaped).into_owned());
+    }
+    if escaped > 0 {
+        domain_err = domain_err.hint(sanitize::note(escaped));
+    }
+    domain_err.render(michi::OutputFormat::Text)
+}
+
 /// Converts an error into a [`michi::DomainError`] for agent output.
 pub trait ToDomainError {
     /// Returns a short `snake_case` code that is distinct for each error kind.
@@ -1623,6 +1836,7 @@ impl ToDomainError for MonoklError {
             MonoklError::TooManyTerms { .. } => "too_many_terms",
             MonoklError::QueryTooLong { .. } => "query_too_long",
             MonoklError::BlockNotFound { .. } => "block_not_found",
+            MonoklError::NameNotFound { .. } => "name_not_found",
         }
     }
 
@@ -1636,7 +1850,7 @@ impl ToDomainError for MonoklError {
             | MonoklError::QueryTooLong { .. } => ErrorCode::InvalidInput,
             MonoklError::Io(err) => io_error_code(err.io_kind()),
             MonoklError::Walk { source, .. } => walk_error_code(source),
-            MonoklError::BlockNotFound { .. } => ErrorCode::NotFound,
+            MonoklError::BlockNotFound { .. } | MonoklError::NameNotFound { .. } => ErrorCode::NotFound,
         };
 
         // The message and causes are escaped after from_error_with_causes, which redacts them and skips a cause the
@@ -1658,7 +1872,8 @@ impl ToDomainError for MonoklError {
             | MonoklError::NonUtf8Path { .. }
             | MonoklError::TooManyTerms { .. }
             | MonoklError::QueryTooLong { .. }
-            | MonoklError::BlockNotFound { .. } => domain_err,
+            | MonoklError::BlockNotFound { .. }
+            | MonoklError::NameNotFound { .. } => domain_err,
         };
 
         domain_err = match self {
@@ -1674,6 +1889,10 @@ impl ToDomainError for MonoklError {
                 let path = sanitize::escape(&path, &mut escaped).into_owned();
                 domain_err
                     .hint(format!("list the names it declares and their lines with: monokl symbols {path} --tests"))
+            }
+            MonoklError::NameNotFound { name, lookup, files_mentioning } => {
+                let name = sanitize::escape(&michi::redact::redact_common_shapes(name), &mut escaped).into_owned();
+                domain_err.hint(name_not_found_hint(&name, *lookup, *files_mentioning))
             }
             MonoklError::Io(_)
             | MonoklError::Walk { .. }

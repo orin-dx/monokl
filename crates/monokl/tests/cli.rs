@@ -898,16 +898,35 @@ fn help_ties_min_score_to_the_relevance_column() {
 
 #[test]
 fn a_search_that_cannot_stop_at_its_timeout_is_ended_soon_after() {
+    assert_ends_soon_after_its_timeout(&["search", "needle", "."]);
+}
+
+#[test]
+fn a_definition_that_cannot_stop_at_its_timeout_is_ended_soon_after() {
+    assert_ends_soon_after_its_timeout(&["definition", "needle", "."]);
+}
+
+#[test]
+fn a_refs_that_cannot_stop_at_its_timeout_is_ended_soon_after() {
+    assert_ends_soon_after_its_timeout(&["refs", "needle", "."]);
+}
+
+/// Runs `command` with a 0.5 s timeout over files that take seconds each to parse, and one that declares `needle`, and
+/// asserts it exits 0 within its timeout and the grace.
+fn assert_ends_soon_after_its_timeout(command: &[&str]) {
     // Parsing nested arrow function defaults takes seconds per file and no deadline check runs inside a parse. A later
-    // bound may refuse such a file at once; either way the search must end within its timeout and the grace.
+    // bound may refuse such a file at once; either way the command must end within its timeout and the grace.
     let dir = tempfile::tempdir().unwrap();
     let nest = format!("export const needle = {}1{};\n", "(a=".repeat(4_000), ")".repeat(4_000));
     for name in ["a.ts", "b.ts", "c.ts", "d.ts"] {
         std::fs::write(dir.path().join(name), &nest).unwrap();
     }
+    // One file the command can read, so each command has something to print and exits 0.
+    std::fs::write(dir.path().join("e.ts"), "export const needle = 1;\n").unwrap();
     let started = std::time::Instant::now();
     let mut child = Command::new(env!("CARGO_BIN_EXE_monokl"))
-        .args(["search", "needle", ".", "--timeout", "0.5"])
+        .args(command)
+        .args(["--timeout", "0.5"])
         .current_dir(dir.path())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -915,16 +934,17 @@ fn a_search_that_cannot_stop_at_its_timeout_is_ended_soon_after() {
         .unwrap();
     let limit =
         std::time::Duration::from_secs_f64(0.5) + monokl::cli::HARD_STOP_GRACE + std::time::Duration::from_secs(3);
-    while child.try_wait().unwrap().is_none() {
-        if started.elapsed() > limit {
-            child.kill().unwrap();
-            panic!("still running after {limit:?}");
-        }
+    while child.try_wait().unwrap().is_none() && started.elapsed() <= limit {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+    let running = child.try_wait().unwrap().is_none();
+    if running {
+        child.kill().unwrap();
+    }
+    assert!(!running, "{command:?} still running after {limit:?}");
     let output = child.wait_with_output().unwrap();
-    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
-    assert_eq!(stderr(&output), "");
+    assert_eq!(output.status.code(), Some(0), "{command:?} stderr: {}", stderr(&output));
+    assert_eq!(stderr(&output), "", "{command:?}");
 }
 
 #[test]

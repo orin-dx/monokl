@@ -10,7 +10,7 @@
   <i>Built for AI coding agents, not humans reading a terminal.</i>
 </p>
 
-> **Status: early.** `monokl search`, `monokl symbols`, `monokl extract` and `monokl count-tokens` work today for TypeScript, JavaScript and Rust. References, definitions and dependents are designed (see [`docs/spec/`](docs/spec/README.md)) but not built yet.
+> **Status: early.** `monokl search`, `monokl symbols`, `monokl extract`, `monokl definition`, `monokl refs` and `monokl count-tokens` work today for TypeScript, JavaScript and Rust. `definition` and `refs` match by name; resolving a name to one symbol, and dependents, are designed (see [`docs/spec/`](docs/spec/README.md)) but not built yet.
 
 ---
 
@@ -81,12 +81,13 @@ truncated[1]{row,field,removed}:
 
 ## For agents
 
-1. Call `monokl search "<words from the task>" <dir>` once. Each row is a whole function, class or type with its file and line range, so the table usually answers without opening files.
+1. Call `monokl search` once with 3 to 5 guesses of what the code is called, mostly identifiers and likely function or type names, all in one query: `monokl search "parseConfig ConfigError loadConfig config" <dir>`. Words are ORed, so a row matches any guess, and a block whose declared name holds a guess ranks higher. Put every guess in the one call, not one call per guess. Each row is a whole function, class or type with its file and line range, so the table usually answers without opening files.
 2. Read `relevance`: the top row is 100 and a row at 20 scores a fifth as well. Rows far below the top are usually noise.
 3. When `help` says `next: --offset N`, run the same query with `--offset N` for the next page. Pages of one query do not overlap.
 4. When `help` says `--min-score 0 for the N rows below relevance P`, add `--min-score 0` to see those rows too. The order and the offsets stay the same.
 5. Narrow with `+term`, `-term` or `--language`. Add `--tests` to search test files.
 6. Read only the row you need: `monokl extract FILE:LINE` with the row's `file` and `lineStart` prints that whole block (see [Reading one block](#reading-one-block)). `search: []` followed by `totalCount: 0` with exit 0 means nothing matched.
+7. When you know the name, skip the search: `monokl definition NAME` says where it is declared and `monokl refs NAME` where it is used (see [Finding a name](#finding-a-name)).
 
 ## Listing a file's symbols
 
@@ -127,6 +128,34 @@ extract[2]{file,lineStart,lineEnd,nodeKind,parent,name,code}:
 - **Skipped files.** A directory, a file of another language, a file over 4 MiB and a file with syntax errors are reported in a `help` line, as for `monokl symbols`.
 - **Errors.** A name or line that matches no block fails the command with `error: not_found` and exit 1, and a `help` line suggests `monokl symbols FILE --tests` to see what the file declares. A file that does not exist fails the same way. A target with no `:NAME` or `:LINE`, or line 0, is a usage error (exit 2). The target splits at its first `:`.
 
+## Finding a name
+
+`monokl definition NAME [PATH]...` lists the blocks that declare a name, and `monokl refs NAME [PATH]...` the lines that use it. Both search the current directory by default, read only the files whose text holds the name, and keep no index between runs.
+
+```
+$ monokl definition validatePrice
+definition[1]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature}:
+  src/utils/validation.ts,8,12,function,null,"function validatePrice(price: number): ValidationResult"
+help[1]: "whole code: monokl extract src/utils/validation.ts:validatePrice"
+
+$ monokl refs validatePrice
+refs[6]{file,line,block,text}:
+  src/components/Button.tsx,12,function Button,const priceValid = price === undefined || validatePrice(price).valid;
+  src/hooks/useCart.ts,15,function useCart,const result = validatePrice(item.price);
+  src/components/Button.tsx,2,null,"import { validatePrice } from '../utils/validation';"
+  src/hooks/useCart.ts,2,null,"import { validatePrice } from '../utils/validation';"
+  src/index.ts,4,null,"export { validatePrice } from './utils/validation';"
+  src/utils/validation.ts,8,function validatePrice,"export function validatePrice(price: number): ValidationResult {"
+help[1]: "matched by name, not resolved; uses in other blocks first, then top-level lines, then inside `validatePrice` itself"
+```
+
+- **Matched by name, not resolved.** Both compare spelling, case included. Two unrelated declarations with one name are both listed, a local variable or a property with the name is a reference, and a use through an alias or a re-export under another name is not. The `help` line of `refs` says so on every run.
+- **What `definition` lists.** The blocks `monokl symbols` lists whose name is `NAME`: a Rust struct and its `impl` are both listed, `new` in ten impls is listed ten times, and `parent` tells them apart. A Rust impl's name is its type's (`Cart`), or `Display for Cart` for a trait impl. An import, a parameter, a variable inside a function and an item inside a macro call such as `cfg_rt! { ... }` are not declarations here. Rows show the signature, not the code, and a `help` line gives the `monokl extract` command that prints the listed blocks whole.
+- **What `refs` lists.** One row per line where `NAME` is an identifier: a call, a type, an import, a property or field, a JSX tag, a Rust path or a macro argument. A comment, a doc comment, a string and template text are not. `block` is the innermost named block holding the line, and the `text` is the line without its indentation, or 160 characters around the use on a longer line. Rows come in three groups, each by file path, then block, then line: uses inside other blocks first, then lines outside every block (imports, re-exports), then the lines inside the declarations of `NAME` itself.
+- **Tests.** Test files and Rust test code are read only with `--tests`. `refs` counts the lines it left out in test code in a `help` line.
+- **Size and limits.** `--max-tokens N` (default 20,000) caps a page and `--offset N` prints the next one, as for `monokl symbols`. `--no-ignore`, `--language` and `--timeout` work as they do for `monokl search`, and so do the limits on file size, file count, nesting and time, the 5 s hard stop after a timeout included.
+- **Errors.** A name that nothing declares, or that no line uses outside comments and strings, fails with `error: not_found` and exit 1. Its `help` line says how many files hold the text and what to try: `monokl refs NAME` for a name that is only imported or used, `monokl search NAME` for a name no file holds. A partial result after a timeout prints its rows, or none, with the warning instead. A path that does not exist fails the same way. An empty name, or for `refs` a name that is not one identifier (letters, digits, `_` and `$`), is a usage error (exit 2).
+
 ## Counting tokens
 
 `monokl count-tokens <FILE>...` estimates what reading files would cost, the same way `--max-tokens` counts: one token per three bytes, rounded up. `--stdin` counts standard input instead.
@@ -153,7 +182,7 @@ Files are counted by size and never read, in the order you name them. A director
 | `regex:"a pattern with spaces"` | A regular expression with whitespace, quoted. `+` and `-` work in front of `regex:` too |
 | `--exact` | Treat the whole query as one literal, operators and quotes included |
 
-Matching ignores case. A `-term` removes whole files, not single results. If one query mixes terms, `+cart -Button` finds code in files that mention `cart` but never `Button`:
+Words are ORed: there is no `OR` to write, and several guesses go in one query (`"parseConfig loadConfig ConfigError"`). Matching ignores case. A `-term` removes whole files, not single results. If one query mixes terms, `+cart -Button` finds code in files that mention `cart` but never `Button`:
 
 ```
 $ monokl search "+cart -Button" .
@@ -179,7 +208,7 @@ search[2]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevan
 
 ## Limits
 
-- **Time.** When `--timeout` expires the output says `partial result: 30 s timeout expired after analyzing 120 of 900 files` (or `searching`, when the text search itself ran out of time). The exit code is still 0. A partial result is the only output that can differ between runs, because which files are reached depends on how fast the machine is. At least one batch of files is always processed, so a very small timeout still returns something. A `-term` exclusion applies only to the files that were reached. The timeout is checked between files, so a file that takes long to read or parse, or the directory walk that lists the files, can hold a search past it. 5 s after the timeout such a search is stopped: the output has no rows and a `partial result: ... so it was stopped and none of what it found is shown` line, and the exit code is 0.
+- **Time.** When `--timeout` expires the output says `partial result: 30 s timeout expired after analyzing 120 of 900 files` (or `searching`, when the text search itself ran out of time). The exit code is still 0. A partial result is the only output that can differ between runs, because which files are reached depends on how fast the machine is. At least one batch of files is always processed, so a very small timeout still returns something. A `-term` exclusion applies only to the files that were reached. The timeout is checked between files, so a file that takes long to read or parse, or the directory walk that lists the files, can hold a search past it. 5 s after the timeout such a search is stopped, as is a `monokl definition` or `monokl refs` (which then says `lookup`): the output has no rows and a `partial result: ... so it was stopped and none of what it found is shown` line, and the exit code is 0.
 - **File size.** A file over 4 MiB is not read. The output says `2 files skipped: over 4 MiB: a.ts, b.ts`. Source that large is generated or bundled; reading it costs about 2.5 times its size in memory.
 - **Nesting.** A file nested deeper than 16,384 levels (TypeScript, JavaScript) or 256 (Rust) is not parsed. The output reports it as degraded.
 - **Files.** At most 100,000 matching files are examined. The output says how many matched and suggests narrowing the query or path.
@@ -187,8 +216,8 @@ search[2]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevan
 
 ## Errors and exit codes
 
-- **0:** the command ran, even if nothing matched (you get `search: []` and `totalCount: 0`). The exception is `monokl extract`: a name or line that matches no block exits 1.
-- **1:** the command failed, for example an invalid regular expression, a directory or file that doesn't exist, or an `extract` target that names no block. The error is printed on stderr in the same compact format, with the cause.
+- **0:** the command ran, even if nothing matched (you get `search: []` and `totalCount: 0`). The exceptions are `monokl extract`, where a name or line that matches no block exits 1, and `monokl definition` and `monokl refs`, where a name that is not found exits 1.
+- **1:** the command failed, for example an invalid regular expression, a directory or file that doesn't exist, an `extract` target that names no block, or a `definition` or `refs` name that is not found. The error is printed on stderr in the same compact format, with the cause.
 - **2:** the command line itself was wrong.
 
 ## Language support
