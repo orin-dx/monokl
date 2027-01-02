@@ -80,7 +80,7 @@ truncated[1]{row,field,removed}:
 
 ## For agents
 
-1. Call `monokl search "<words from the task>" <dir>` once. Each row is a whole function, class or type with its file and line range, so the table usually answers without opening files.
+1. Call `monokl search` once with 3 to 5 guesses of what the code is called, mostly identifiers and likely function or type names, all in one query: `monokl search "parseConfig ConfigError loadConfig config" <dir>`. Words are ORed, so a row matches any guess, and a block whose declared name holds a guess ranks higher. Put every guess in the one call, not one call per guess. Each row is a whole function, class or type with its file and line range, so the table usually answers without opening files.
 2. Read `relevance`: the top row is 100 and a row at 20 scores a fifth as well. Rows far below the top are usually noise.
 3. When `help` says `next: --offset N`, run the same query with `--offset N` for the next page. Pages of one query do not overlap.
 4. When `help` says `--min-score 0 for the N rows below relevance P`, add `--min-score 0` to see those rows too. The order and the offsets stay the same.
@@ -181,7 +181,7 @@ Files are counted by size and never read, in the order you name them. A director
 | `regex:"a pattern with spaces"` | A regular expression with whitespace, quoted. `+` and `-` work in front of `regex:` too |
 | `--exact` | Treat the whole query as one literal, operators and quotes included |
 
-Matching ignores case. A `-term` removes whole files, not single results. If one query mixes terms, `+cart -Button` finds code in files that mention `cart` but never `Button`:
+Words are ORed: there is no `OR` to write, and several guesses go in one query (`"parseConfig loadConfig ConfigError"`). Matching ignores case. A `-term` removes whole files, not single results. If one query mixes terms, `+cart -Button` finds code in files that mention `cart` but never `Button`:
 
 ```
 $ monokl search "+cart -Button" .
