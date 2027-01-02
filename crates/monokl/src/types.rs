@@ -324,6 +324,38 @@ pub struct ExtractResult {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+/// What `definition` or `refs` looked for under a name, for the error that says none was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameLookup {
+    /// A block that declares the name.
+    Declaration,
+    /// An occurrence of the name as an identifier, outside comments and strings.
+    Identifier,
+}
+
+impl std::fmt::Display for NameLookup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Declaration => f.write_str("declaration named"),
+            Self::Identifier => f.write_str("identifier"),
+        }
+    }
+}
+
+/// The definition command's result: the blocks that declare a name, uncapped.
+#[derive(Debug, Clone)]
+pub struct DefinitionResult {
+    /// Each block whose name is the name asked for, ordered by file path and then by where the block starts, a block
+    /// before the blocks inside it.
+    pub definitions: Vec<CodeBlock>,
+    /// How many files hold the name in their text, declared there or not.
+    pub files_mentioning: u64,
+    /// Whether the deadline passed before every file was searched and analyzed, so a declaration may be missing.
+    pub partial: bool,
+    /// What was skipped or only partly understood, in a deterministic order.
+    pub diagnostics: Vec<Diagnostic>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
