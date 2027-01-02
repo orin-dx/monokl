@@ -42,6 +42,8 @@ pub(super) struct Extraction {
     pub(super) test_blocks: Vec<CodeBlock>,
     pub(super) had_parse_errors: bool,
     pub(super) degradation: Option<Degradation>,
+    /// The spans of the identifiers spelled like the name asked for; see [`occurrences`].
+    pub(super) occurrences: Vec<Range<usize>>,
 }
 
 impl Extraction {
@@ -57,18 +59,30 @@ impl Extraction {
 ///
 /// A file too long or nested too
 /// deeply for the parse stack and the tree drop is [`Extraction::degraded`] without being parsed, and so is one whose
-/// parse or extraction panics.
-pub(super) fn extract(path: &Utf8Path, source: &str, every_declaration: bool) -> Extraction {
+/// parse or extraction panics. With `occurrences_of`, the extraction also holds the spans of the identifiers spelled like
+/// it (see [`occurrences`]).
+pub(super) fn extract(
+    path: &Utf8Path,
+    source: &str,
+    every_declaration: bool,
+    occurrences_of: Option<&str>,
+) -> Extraction {
     if source.len() > MAX_PARSED_SOURCE_LEN {
         return Extraction::degraded(Degradation::TooLarge { bytes: source.len(), cap: MAX_PARSED_SOURCE_LEN });
     }
     if let Err(degradation) = nesting::check(source, Syntax::Rust, MAX_NESTING_LEVELS) {
         return Extraction::degraded(degradation);
     }
-    on_parse_stack(|| parse_and_extract(path, source, every_declaration)).unwrap_or_else(Extraction::degraded)
+    on_parse_stack(|| parse_and_extract(path, source, every_declaration, occurrences_of))
+        .unwrap_or_else(Extraction::degraded)
 }
 
-fn parse_and_extract(path: &Utf8Path, source: &str, every_declaration: bool) -> Extraction {
+fn parse_and_extract(
+    path: &Utf8Path,
+    source: &str,
+    every_declaration: bool,
+    occurrences_of: Option<&str>,
+) -> Extraction {
     let parse = SourceFile::parse(source, Edition::CURRENT);
     let had_parse_errors = !parse.errors().is_empty();
     // The root of a parse is always a source file, so the cast cannot fail; the let-else keeps that out of a panic.
@@ -85,13 +99,26 @@ fn parse_and_extract(path: &Utf8Path, source: &str, every_declaration: bool) -> 
     };
     let file_is_test = file.attrs().any(|attr| attr.excl_token().is_some() && is_test_attr(&attr));
     walker.items(file.items(), None, file_is_test);
-    walker.finish(had_parse_errors)
+    let occurrences = occurrences_of.map_or_else(Vec::new, |name| occurrences(file.syntax(), name));
+    Extraction { occurrences, ..walker.finish(had_parse_errors) }
+}
+
+/// The spans of the identifier tokens in `root` spelled `name`, in source order: wherever the name is used as a word of
+/// code, in a path, a pattern, a field access, a declaration or a macro's arguments, and never in a comment, a string
+/// or a doc comment. A raw identifier `r#name` counts as `name`. The tree is read token by token without recursion.
+fn occurrences(root: &SyntaxNode, name: &str) -> Vec<Range<usize>> {
+    root.descendants_with_tokens()
+        .filter_map(NodeOrToken::into_token)
+        .filter(|token| token.kind() == SyntaxKind::IDENT)
+        .filter(|token| token.text().strip_prefix("r#").unwrap_or(token.text()) == name)
+        .map(|token| usize::from(token.text_range().start())..usize::from(token.text_range().end()))
+        .collect()
 }
 
 /// Parses and extracts every declaration on the calling thread, for a test that supplies its own stack.
 #[cfg(all(test, feature = "lang-ts"))]
 pub(super) fn parse_here(source: &str) {
-    drop(parse_and_extract(Utf8Path::new("a.rs"), source, true));
+    drop(parse_and_extract(Utf8Path::new("a.rs"), source, true, Some("a")));
 }
 
 /// Maps byte offsets to 1-based line numbers.

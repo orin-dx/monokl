@@ -16,7 +16,7 @@ What monokl believes, and why. See [ARCHITECTURE.md](ARCHITECTURE.md) for how th
 
 **Graceful degradation.** A file with syntax errors still contributes whatever parsed. A file that is too large, too deep or unreadable is reported in a `help` line and does not abort the search. An unsupported `--language` is a usage error (exit 2) that lists the valid values.
 
-**Planned: aggregate views, not re-scans.** An import graph and a symbol index folded from per-file analyses by a `WorkspaceEnricher`, with `symbols`, `refs` and `definition` on top. Not built. When built, tier 1 (`LanguageAnalyzer`, per file) produces and tier 2 (`WorkspaceEnricher`, per workspace) folds, and neither does the other's job.
+**Planned: aggregate views, not re-scans.** An import graph and a symbol index folded from per-file analyses by a `WorkspaceEnricher`, with `symbols`, `refs` and `definition` on top. Not built: those three run without it today, `refs` and `definition` by name over the files the text search finds. When built, tier 1 (`LanguageAnalyzer`, per file) produces and tier 2 (`WorkspaceEnricher`, per workspace) folds, and neither does the other's job.
 
 **Planned: content hash is authoritative.** If a parse cache is built, a `blake3` hash of file content is its key, and `mtime` and size are only a fast path. Not built.
 

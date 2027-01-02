@@ -717,6 +717,7 @@ dependencies = [
  "michi-core",
  "oxc_allocator",
  "oxc_ast",
+ "oxc_ast_visit",
  "oxc_parser",
  "oxc_span",
  "peak_alloc",

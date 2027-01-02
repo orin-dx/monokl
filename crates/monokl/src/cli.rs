@@ -19,13 +19,13 @@ use crate::budget::{Budget, apply_budget, page_len, tokens_in_bytes};
 use crate::error::MonoklError;
 use crate::file_io::FileIoError;
 use crate::output::agent::{
-    DEFAULT_SNIPPET_LINES, MAX_DEFINITION_ROWS, MAX_EXTRACT_ROWS, MAX_ROWS, MAX_SNIPPET_LINES, MAX_SYMBOL_ROWS,
-    SearchView, SymbolsPage, ToDomainError, definition_row_texts, extract_row_texts, render_definition,
-    render_error_with_diagnostics, render_extract, render_search, render_symbols, render_token_counts,
-    search_row_texts, symbol_row_texts,
+    DEFAULT_SNIPPET_LINES, MAX_DEFINITION_ROWS, MAX_EXTRACT_ROWS, MAX_REF_ROWS, MAX_ROWS, MAX_SNIPPET_LINES,
+    MAX_SYMBOL_ROWS, RefsPage, SearchView, SymbolsPage, ToDomainError, definition_row_texts, extract_row_texts,
+    ref_row_texts, render_definition, render_error_with_diagnostics, render_extract, render_refs, render_search,
+    render_symbols, render_token_counts, search_row_texts, symbol_row_texts,
 };
 use crate::pipeline::{
-    ExtractTarget, NameRequest, SearchRequest, SymbolsRequest, definition, extract, search_with_timeout, symbols,
+    ExtractTarget, NameRequest, SearchRequest, SymbolsRequest, definition, extract, refs, search_with_timeout, symbols,
 };
 use crate::text_search::DEFAULT_MAX_FILES;
 use crate::types::{BlockTarget, CodeBlock, Diagnostic, DiagnosticKind, NameLookup};
@@ -53,6 +53,8 @@ enum Command {
     LanguageRules,
     /// Lists the blocks that declare a name under the paths, matched by name: where, what kind and the signature.
     Definition(DefinitionArgs),
+    /// Lists the lines that use a name as an identifier under the paths, by the block they are in; matched by name.
+    Refs(RefsArgs),
 }
 
 #[derive(Debug, Args)]
@@ -145,6 +147,22 @@ struct DefinitionArgs {
     /// The name as declared, case-sensitive: `mergeConfig`, `Cart`, or a Rust impl's name such as `Display for Cart`.
     #[arg(value_parser = parse_name)]
     name: String,
+    #[command(flatten)]
+    lookup: LookupArgs,
+}
+
+#[derive(Debug, Args)]
+struct RefsArgs {
+    /// The identifier, case-sensitive: `mergeConfig`, `Cart`, `$store`.
+    #[arg(value_parser = parse_identifier)]
+    name: String,
+    #[command(flatten)]
+    lookup: LookupArgs,
+}
+
+/// Where `definition` and `refs` look, and how much they print.
+#[derive(Debug, Args)]
+struct LookupArgs {
     /// Directories to search and files to read.
     #[arg(default_value = ".")]
     paths: Vec<Utf8PathBuf>,
@@ -166,6 +184,35 @@ struct DefinitionArgs {
     /// Stops after this many seconds and prints what was found so far, marked as a partial result. 0 means no limit.
     #[arg(long, value_name = "SECONDS", default_value = "30", value_parser = parse_timeout)]
     timeout: f64,
+}
+
+impl LookupArgs {
+    fn request<'a>(&'a self, name: &'a str) -> NameRequest<'a> {
+        NameRequest {
+            name,
+            paths: &self.paths,
+            allow_tests: self.tests,
+            respect_ignore_files: !self.no_ignore,
+            language: self.language,
+        }
+    }
+
+    /// The deadline `--timeout` asks for; `0` asks for none.
+    fn timeout(&self) -> Option<Duration> {
+        Duration::try_from_secs_f64(self.timeout).ok().filter(|_| self.timeout > 0.0)
+    }
+}
+
+/// Reads an identifier to look up: letters, digits, `_` and `$`, not starting with a digit.
+fn parse_identifier(text: &str) -> Result<String, String> {
+    let word = |ch: char| ch.is_alphanumeric() || ch == '_' || ch == '$';
+    match text.chars().next() {
+        None => Err("the name is empty".to_owned()),
+        Some(first) if first.is_numeric() || !text.chars().all(word) => {
+            Err(format!("`{text}` is not an identifier: use letters, digits, `_` and `$`, not starting with a digit"))
+        }
+        Some(_) => Ok(text.to_owned()),
+    }
 }
 
 /// Reads a name to look up: anything but empty or blank.
@@ -288,6 +335,10 @@ where
             Ok(text) => exit_code(writeln!(out, "{text}"), ExitCode::SUCCESS),
             Err(text) => exit_code(writeln!(err, "{text}"), ExitCode::FAILURE),
         },
+        Command::Refs(args) => match run_refs(&args) {
+            Ok(text) => exit_code(writeln!(out, "{text}"), ExitCode::SUCCESS),
+            Err(text) => exit_code(writeln!(err, "{text}"), ExitCode::FAILURE),
+        },
     }
 }
 
@@ -341,6 +392,17 @@ fn symbols_registry() -> AnalyzerRegistry {
         Arc::new(crate::analysis::ts::TsAnalyzer::every_declaration()),
         #[cfg(feature = "lang-rust")]
         Arc::new(crate::analysis::rust::RustAnalyzer::every_declaration()),
+    ];
+    AnalyzerRegistry::new(analyzers)
+}
+
+/// The analyzers `refs` uses: those of `symbols`, also recording where `name` is used as an identifier.
+fn refs_registry(name: &str) -> AnalyzerRegistry {
+    let analyzers: Vec<Arc<dyn crate::analysis::LanguageAnalyzer>> = vec![
+        #[cfg(feature = "lang-ts")]
+        Arc::new(crate::analysis::ts::TsAnalyzer::every_declaration().with_occurrences_of(name)),
+        #[cfg(feature = "lang-rust")]
+        Arc::new(crate::analysis::rust::RustAnalyzer::every_declaration().with_occurrences_of(name)),
     ];
     AnalyzerRegistry::new(analyzers)
 }
@@ -406,15 +468,8 @@ fn run_extract(args: &ExtractArgs) -> Result<String, String> {
 /// Prints the blocks that declare the name, or a `not_found` error when a lookup that read every file it meant to found
 /// none; a partial lookup prints its empty page with the warning instead, since the declaration may be in what it missed.
 fn run_definition(args: &DefinitionArgs) -> Result<String, String> {
-    let request = NameRequest {
-        name: &args.name,
-        paths: &args.paths,
-        allow_tests: args.tests,
-        respect_ignore_files: !args.no_ignore,
-        language: args.language,
-    };
-    let timeout = Duration::try_from_secs_f64(args.timeout).ok().filter(|_| args.timeout > 0.0);
-    let result = definition(&symbols_registry(), &request, timeout).map_err(|e| error_text(&e))?;
+    let request = args.lookup.request(&args.name);
+    let result = definition(&symbols_registry(), &request, args.lookup.timeout()).map_err(|e| error_text(&e))?;
     let mut blocks = result.definitions;
     let mut diagnostics = result.diagnostics;
     relativize_all(blocks.iter_mut(), &mut diagnostics);
@@ -427,12 +482,49 @@ fn run_definition(args: &DefinitionArgs) -> Result<String, String> {
         return Err(render_error_with_diagnostics(&error, &diagnostics));
     }
     let texts = definition_row_texts(&blocks);
-    let start = args.offset.min(blocks.len());
+    let start = args.lookup.offset.min(blocks.len());
     let page = texts.get(start..).unwrap_or_default();
-    let shown = page_len(page, MAX_DEFINITION_ROWS, args.max_tokens);
+    let shown = page_len(page, MAX_DEFINITION_ROWS, args.lookup.max_tokens);
     let rows = blocks.get(start..start + shown).unwrap_or_default();
-    let page = SymbolsPage { rows, total: blocks.len(), offset: args.offset, diagnostics: &diagnostics };
+    let page = SymbolsPage { rows, total: blocks.len(), offset: args.lookup.offset, diagnostics: &diagnostics };
     Ok(render_definition(&page, &args.name))
+}
+
+/// Prints the lines that use the name, or a `not_found` error when a lookup that read every file it meant to found
+/// none, in test code either; a partial lookup prints its empty page with the warning instead.
+fn run_refs(args: &RefsArgs) -> Result<String, String> {
+    let request = args.lookup.request(&args.name);
+    let registry = refs_registry(&args.name);
+    let result = refs(&registry, &request, args.lookup.timeout()).map_err(|e| error_text(&e))?;
+    let mut references = result.refs;
+    let mut diagnostics = result.diagnostics;
+    relativize_all(std::iter::empty(), &mut diagnostics);
+    if let Some(cwd) = std::env::current_dir().ok().and_then(|dir| Utf8PathBuf::from_path_buf(dir).ok()) {
+        for reference in &mut references {
+            relativize(&mut reference.file, &cwd);
+        }
+    }
+    if references.is_empty() && !result.partial && result.test_refs_left_out == 0 {
+        let error = MonoklError::NameNotFound {
+            name: args.name.clone(),
+            lookup: NameLookup::Identifier,
+            files_mentioning: result.files_mentioning,
+        };
+        return Err(render_error_with_diagnostics(&error, &diagnostics));
+    }
+    let texts = ref_row_texts(&references);
+    let start = args.lookup.offset.min(references.len());
+    let page = texts.get(start..).unwrap_or_default();
+    let shown = page_len(page, MAX_REF_ROWS, args.lookup.max_tokens);
+    let rows = references.get(start..start + shown).unwrap_or_default();
+    Ok(render_refs(&RefsPage {
+        name: &args.name,
+        rows,
+        total: references.len(),
+        offset: args.lookup.offset,
+        test_refs_left_out: result.test_refs_left_out,
+        diagnostics: &diagnostics,
+    }))
 }
 
 /// Counts each file by its size, so none is read, or standard input as it streams past. A file that does not exist
@@ -622,7 +714,8 @@ mod tests {
             | Command::Extract(_)
             | Command::CountTokens(_)
             | Command::LanguageRules
-            | Command::Definition(_) => None,
+            | Command::Definition(_)
+            | Command::Refs(_) => None,
         }
         .unwrap();
         let message = hard_stop_message(Duration::from_millis(500));

@@ -356,6 +356,52 @@ pub struct DefinitionResult {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+/// Where a reference sits relative to the declarations of its name, which is also the order `refs` returns them in:
+/// uses elsewhere first, then lines outside every block, then the declarations' own lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RefPlace {
+    /// Inside a named block that is not a declaration of the name: a call, a type annotation, a field access.
+    InBlock,
+    /// Outside every named block: an import, a re-export, a top-level statement.
+    TopLevel,
+    /// Inside a block that declares the name, or one it holds: the declaration itself and what it says about itself.
+    InDeclaration,
+}
+
+/// One line on which a name is used as an identifier.
+#[derive(Debug, Clone)]
+pub struct Reference {
+    pub file: Utf8PathBuf,
+    /// The line, counted from 1.
+    pub line: usize,
+    /// The line's text without its line break, shared with the file's analyzed source.
+    pub text: BlockCode,
+    /// The byte offset in `text` of the line's first occurrence of the name.
+    pub column: usize,
+    /// How many times the name occurs on the line.
+    pub occurrences: usize,
+    /// The innermost named block holding the line's first occurrence, as a block's `parent` names its holder; `None`
+    /// outside every named block.
+    pub block: Option<ParentContext>,
+    pub place: RefPlace,
+}
+
+/// The refs command's result: the lines that use a name, uncapped.
+#[derive(Debug, Clone)]
+pub struct RefsResult {
+    /// Ordered by [`RefPlace`], then by file path, then by the block they are in, then by line, so the lines of one
+    /// block are together.
+    pub refs: Vec<Reference>,
+    /// How many files hold the name in their text, used as an identifier there or not.
+    pub files_mentioning: u64,
+    /// How many lines inside test code were left out because test code was not asked for.
+    pub test_refs_left_out: usize,
+    /// Whether the deadline passed before every file was searched and analyzed, so a reference may be missing.
+    pub partial: bool,
+    /// What was skipped or only partly understood, in a deterministic order.
+    pub diagnostics: Vec<Diagnostic>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

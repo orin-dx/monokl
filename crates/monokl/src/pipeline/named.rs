@@ -2,6 +2,7 @@
 //! analyzed once. No index is kept: text search finds the files on every run.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -66,7 +67,8 @@ struct Candidate {
     named: bool,
 }
 
-/// Finds the files under `request.paths` whose text holds `request.name` and hands each one's analysis to `each`.
+/// Finds the files under `request.paths` whose text holds `request.name` and hands each one's analysis, with its text,
+/// to `each`.
 ///
 /// A directory is searched as `search` searches one, with the same ignore rules, test filter and file ceiling; a file
 /// is read when an analyzer owns it and its text holds the name. A file no analyzer owns, or of another language than
@@ -88,7 +90,7 @@ pub(super) fn analyze_mentions<T: Send>(
     registry: &AnalyzerRegistry,
     request: &NameRequest<'_>,
     timeout: Option<Duration>,
-    each: &(dyn Fn(&Utf8Path, &FileAnalysis) -> T + Sync),
+    each: &(dyn Fn(&Utf8Path, &Arc<str>, &FileAnalysis) -> T + Sync),
 ) -> Result<Mentions<T>> {
     let deadline = timeout.and_then(|timeout| Instant::now().checked_add(timeout));
     let NameRequest { name, paths, allow_tests, respect_ignore_files, language } = *request;
@@ -197,7 +199,7 @@ struct FileContext<'a, T> {
     registry: &'a AnalyzerRegistry,
     /// Finds the name in a named file's text, which text search did not check.
     matcher: &'a RegexMatcher,
-    each: &'a (dyn Fn(&Utf8Path, &FileAnalysis) -> T + Sync),
+    each: &'a (dyn Fn(&Utf8Path, &Arc<str>, &FileAnalysis) -> T + Sync),
 }
 
 impl<T> FileContext<'_, T> {
@@ -224,7 +226,10 @@ impl<T> FileContext<'_, T> {
         if lossy {
             diagnostics.push(lossy_diagnostic(path));
         }
-        let value = analyze_reporting(analyzer, path, text, diagnostics).map(|analysis| (self.each)(path, &analysis));
+        // A copy the caller may keep parts of; the analyzer takes the text itself.
+        let shared: Arc<str> = Arc::from(text.as_str());
+        let value =
+            analyze_reporting(analyzer, path, text, diagnostics).map(|analysis| (self.each)(path, &shared, &analysis));
         (value, true)
     }
 }

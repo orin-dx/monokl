@@ -10,10 +10,11 @@ use oxc_allocator::Allocator;
 use oxc_ast::StaticPropertyName;
 use oxc_ast::ast::{
     AccessorProperty, ArrowFunctionBody, BindingIdentifier, BindingPattern, Class, ClassElement, Declaration,
-    ExportDefaultDeclarationKind, Expression, Function, MethodDefinition, MethodDefinitionKind, ObjectExpression,
-    ObjectMethodProperty, ObjectProperty, ObjectPropertyKind, PropertyDefinition, PropertyKey, Statement,
-    TSNamespaceDeclarationBody, VariableDeclaration,
+    ExportDefaultDeclarationKind, Expression, Function, IdentifierName, IdentifierReference, JSXIdentifier,
+    LabelIdentifier, MethodDefinition, MethodDefinitionKind, ObjectExpression, ObjectMethodProperty, ObjectProperty,
+    ObjectPropertyKind, PropertyDefinition, PropertyKey, Statement, TSNamespaceDeclarationBody, VariableDeclaration,
 };
+use oxc_ast_visit::Visit;
 use oxc_parser::{ParseOptions, Parser};
 use oxc_span::{GetSpan, SourceType, Span};
 
@@ -51,6 +52,8 @@ pub(super) struct Extraction {
     pub(super) blocks: Vec<CodeBlock>,
     pub(super) had_parse_errors: bool,
     pub(super) degradation: Option<Degradation>,
+    /// The spans of the identifiers spelled like the name asked for; see [`Occurrences`].
+    pub(super) occurrences: Vec<std::ops::Range<usize>>,
 }
 
 impl Extraction {
@@ -66,8 +69,14 @@ impl Extraction {
 /// A file too long, nested too deeply for the parse stack or too costly to parse is [`Extraction::degraded`] without
 /// being parsed, and so is one whose parse or extraction panics. The scan that rejects the nesting and the cost is
 /// linear in the length, and the parse runs on a stack of one fixed size, so what a file can cost is bounded by these
-/// limits and not by its contents.
-pub(super) fn extract(path: &Utf8Path, source: &str, every_declaration: bool) -> Extraction {
+/// limits and not by its contents. With `occurrences_of`, the extraction also holds the spans of the identifiers spelled
+/// like it (see [`Occurrences`]).
+pub(super) fn extract(
+    path: &Utf8Path,
+    source: &str,
+    every_declaration: bool,
+    occurrences_of: Option<&str>,
+) -> Extraction {
     if source.len() > MAX_PARSED_SOURCE_LEN {
         return Extraction::degraded(Degradation::TooLarge { bytes: source.len(), cap: MAX_PARSED_SOURCE_LEN });
     }
@@ -75,13 +84,14 @@ pub(super) fn extract(path: &Utf8Path, source: &str, every_declaration: bool) ->
     if let Err(degradation) = nesting::check_bounded(source, syntax, MAX_NESTING_LEVELS, MAX_SPECULATIVE_WORK) {
         return Extraction::degraded(degradation);
     }
-    on_parse_stack(|| parse_and_extract(path, source, every_declaration)).unwrap_or_else(Extraction::degraded)
+    on_parse_stack(|| parse_and_extract(path, source, every_declaration, occurrences_of))
+        .unwrap_or_else(Extraction::degraded)
 }
 
 /// Parses and extracts every declaration on the calling thread, for a test that supplies its own stack.
 #[cfg(all(test, feature = "lang-rust"))]
 pub(super) fn parse_here(path: &Utf8Path, source: &str) {
-    drop(parse_and_extract(path, source, true));
+    drop(parse_and_extract(path, source, true, Some("a")));
 }
 
 /// JavaScript files may hold JSX whatever their extension; TypeScript files only in `.tsx`, since `<T>x` is a cast
@@ -91,7 +101,12 @@ fn source_type_for(path: &Utf8Path) -> SourceType {
     if source_type.is_javascript() { source_type.with_jsx(true) } else { source_type }
 }
 
-fn parse_and_extract(path: &Utf8Path, source: &str, every_declaration: bool) -> Extraction {
+fn parse_and_extract(
+    path: &Utf8Path,
+    source: &str,
+    every_declaration: bool,
+    occurrences_of: Option<&str>,
+) -> Extraction {
     let allocator = Allocator::default();
     // Parentheses carry no meaning here and a `ParenthesizedExpression` node would only add a level to every walk.
     let options = ParseOptions { preserve_parens: false, ..ParseOptions::default() };
@@ -110,7 +125,56 @@ fn parse_and_extract(path: &Utf8Path, source: &str, every_declaration: bool) -> 
     for statement in &parsed.program.body {
         extractor.statement(statement, None);
     }
-    Extraction { had_parse_errors, ..extractor.out }
+    let occurrences = occurrences_of.map_or_else(Vec::new, |name| {
+        let mut found = Occurrences { name, spans: Vec::new() };
+        found.visit_program(&parsed.program);
+        found.spans.sort_unstable_by_key(|span| (span.start, span.end));
+        // `{ a }` in an import or export is both the exported name and the local binding, at one span.
+        found.spans.dedup();
+        found.spans
+    });
+    Extraction { had_parse_errors, occurrences, ..extractor.out }
+}
+
+/// Collects where an identifier spelled `name` appears in a program: a reference, a binding, a property or member name,
+/// a label or a JSX tag or attribute name. Comments, strings, template text and JSX text are not identifiers, so they
+/// never count; a `#name` private field is a different name. It is matched by spelling, not resolved, so a local that
+/// shadows a declaration counts too.
+///
+/// The walk recurses once per level of the tree, which the nesting check bounds, on the parse stack the parser used.
+struct Occurrences<'n> {
+    name: &'n str,
+    spans: Vec<std::ops::Range<usize>>,
+}
+
+impl Occurrences<'_> {
+    fn note(&mut self, span: Span, name: &str) {
+        if name == self.name {
+            self.spans.push(span.start as usize..span.end as usize);
+        }
+    }
+}
+
+impl<'a> Visit<'a> for Occurrences<'_> {
+    fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
+        self.note(it.span, &it.name);
+    }
+
+    fn visit_binding_identifier(&mut self, it: &BindingIdentifier<'a>) {
+        self.note(it.span, &it.name);
+    }
+
+    fn visit_identifier_name(&mut self, it: &IdentifierName<'a>) {
+        self.note(it.span, &it.name);
+    }
+
+    fn visit_label_identifier(&mut self, it: &LabelIdentifier<'a>) {
+        self.note(it.span, &it.name);
+    }
+
+    fn visit_jsx_identifier(&mut self, it: &JSXIdentifier<'a>) {
+        self.note(it.span, &it.name);
+    }
 }
 
 /// Maps byte offsets to 1-based line numbers.
@@ -613,7 +677,7 @@ mod tests {
 
     #[test]
     fn a_parenthesized_default_export_has_no_function_block() {
-        let extraction = extract(Utf8Path::new("a.ts"), "export default (function g() {});\n", false);
+        let extraction = extract(Utf8Path::new("a.ts"), "export default (function g() {});\n", false, None);
         assert!(!extraction.had_parse_errors);
         let blocks: Vec<_> = extraction.blocks.iter().map(|b| (b.line_start, b.line_end, b.node_kind)).collect();
         assert_eq!(blocks, [(1, 1, SymbolKind::Other)]);

@@ -48,7 +48,7 @@ pub fn definition(
 ) -> Result<DefinitionResult> {
     let name = request.name;
     let allow_tests = request.allow_tests;
-    let declared = |_: &camino::Utf8Path, analysis: &crate::analysis::FileAnalysis| -> Vec<CodeBlock> {
+    let declared = |_: &camino::Utf8Path, _: &std::sync::Arc<str>, analysis: &crate::analysis::FileAnalysis| {
         let tests = if allow_tests { analysis.test_blocks.as_slice() } else { &[] };
         let mut blocks: Vec<CodeBlock> =
             analysis.blocks.iter().chain(tests).filter(|block| block.name.as_deref() == Some(name)).cloned().collect();
