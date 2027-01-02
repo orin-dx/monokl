@@ -69,11 +69,11 @@ fn a_row_shows_the_matching_lines_inside_its_block_and_nothing_else() {
         rows[1],
         "  src/utils/validation.ts,8,12,function,null,\"function validatePrice(price: number): ValidationResult\",\
          \"9: if (price < 0) return { valid: false, message: 'Price cannot be negative' };\\n\
-         10: if (price > 1_000_000) return { valid: false, message: formatCurrency(1_000_000) + ' is the maximum' };\",70"
+         10: if (price > 1_000_000) return { valid: false, message: formatCurrency(1_000_000) + ' is the maximum' };\",75"
     );
     assert_eq!(
         rows[2],
-        "  src/index.ts,3,3,other,null,null,\"3: export { formatCurrency, truncateString } from './utils/format';\",23"
+        "  src/index.ts,3,3,other,null,null,\"3: export { formatCurrency, truncateString } from './utils/format';\",24"
     );
 }
 
@@ -602,8 +602,8 @@ fn a_result_within_every_cap_is_printed_whole_without_a_cut_marker() {
         stdout(&output),
         "search[3]{file,lineStart,lineEnd,nodeKind,parent,symbolSignature,snippet,relevance}:\n\
          \x20 src/utils/format.ts,1,3,function,null,\"function formatCurrency(amount: number, currency: string = 'USD'): string\",\"2: return new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(amount);\",100\n\
-         \x20 src/utils/validation.ts,8,12,function,null,\"function validatePrice(price: number): ValidationResult\",\"10: if (price > 1_000_000) return { valid: false, message: formatCurrency(1_000_000) + ' is the maximum' };\",18\n\
-         \x20 src/index.ts,3,3,other,null,null,\"3: export { formatCurrency, truncateString } from './utils/format';\",17\n"
+         \x20 src/utils/validation.ts,8,12,function,null,\"function validatePrice(price: number): ValidationResult\",\"10: if (price > 1_000_000) return { valid: false, message: formatCurrency(1_000_000) + ' is the maximum' };\",12\n\
+         \x20 src/index.ts,3,3,other,null,null,\"3: export { formatCurrency, truncateString } from './utils/format';\",11\n"
     );
 }
 

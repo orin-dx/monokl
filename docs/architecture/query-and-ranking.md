@@ -57,7 +57,8 @@ pub fn rank_blocks(blocks: Vec<(CodeBlock, DocStats)>, query_terms: &[&str], df:
 
 Per block: `bm25 = bm25::score(...)`,
 `ntype = boost::node_type_boost(block.node_kind)`, `name = boost::name_match_boost(&block, query_terms)`
-(1.0 to 7.0, below), **`final_score = round6(bm25 * name * ntype)`**.
+(1.0 to 7.0, below), `file = ` the file coverage boost of the block's file (1.0 to 2.0, below) times its path boost (0.5 to 1.5, below),
+**`final_score = round6(bm25 * name * ntype * file)`**. `rank_blocks` is `rank_blocks_by_file` with `file = 1.0`.
 Sorted by `final_score` descending, then file, `line_start`, `line_end`, `node_kind` and `code`; 1-based `rank` is
 assigned after the sort.
 
@@ -73,6 +74,18 @@ holds none of the terms gets 1.0, a name that holds all of them and nothing else
 the query (`validatePrice` for `price`) or less (`parse` for `parse other`) lands between. 1.0 for an empty query and for a
 block with no name or a name of only stop words. 05 §42 records why this shape and the variants it beat, and §50 the
 prefix rule and the variants it beat.
+
+File coverage (`rank/coverage.rs`, `file_coverage_boosts`) lifts the blocks of a file whose matching lines hold more of
+the query. Its terms are the query's distinct positive patterns (required and optional, regex ones too; a pattern given
+twice is one term). Text search records, while it matches each line, which patterns matched some line of each kept
+file (`MatchedPatterns`), so this costs no second pass over the hits and no extra read; a match past the line cut
+counts. Over the files that have a candidate block, a file's coverage is how many terms it holds and its boost is
+`round6(1 + coverage / best)`, `best` being the highest coverage of any of them, so the files holding the most get 2.0.
+It ranks a function that matches one word in a file about the whole query above the same match in a file about one
+word. Weighting each term by its inverse file frequency scored the same on ContextBench nDCG@10 (0.332 against 0.330
+at 20k tokens) and lower at the default cut (file recall 0.356 against 0.366), so terms count equally.
+
+File path (`rank/path.rs`, `file_path_boosts`) reads each candidate file's path relative to the search root, so no directory above the root counts. Two factors multiply. Path terms: `1 + 0.5 * share`, `share` being the part of the BM25 terms that a token of the path matches by the name rule above (equal, or a token of at least 3 characters the term starts with), so a path holding every term gets 1.5. Support directories: 0.5 for a file with a directory in `SUPPORT_DIRS` (`docs`, `doc`, `examples`, `example`, `demo`, `demos`, `bench`, `benches`, `benchmark`, `benchmarks`, `fixtures`, `__fixtures__`, `__mocks__`, `e2e`, `playground`, `samples`, `sandbox`, `scripts`, `site`, `sites`, `website`), applied only while some candidate file has none, so a search whose every match is in docs keeps its order. The file's own name never makes it a support path (`src/docs.ts` is source). On ContextBench the docs demos of `mui`, the `sites/` of `svelte` and the `examples/` and `benches/` of `clap` were the most common files above the first gold file; halving them raised nDCG@10 at 20k tokens from 0.330 to 0.362, and path terms at weight 0.5 to 0.369. Weight 1.0 scored 0.373 but lost a Rust identifier row of rg-compare, below its gate.
 
 BM25 (`rank/bm25.rs`): `K1 = 1.5`, `B = 0.5`, standard Okapi formula, `round6` to 6dp for
 cross-platform f64 stability (`DP = 1_000_000.0`) — keep this rounding.

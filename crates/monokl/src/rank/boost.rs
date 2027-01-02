@@ -69,7 +69,7 @@ pub fn name_match_boost(block: &CodeBlock, query_terms: &[&str]) -> f64 {
 /// Returns whether a name token stands for a query term: it equals the term, or it has at least [`MIN_PREFIX_LEN`]
 /// characters and the term starts with it, so `ext` stands for `extension` and `req` for `request`. A token never
 /// matches a term it is longer than (`parser` is not `parse`), and a shorter token has to equal the term.
-fn token_matches(token: &str, term: &str) -> bool {
+pub(super) fn token_matches(token: &str, term: &str) -> bool {
     token == term || (token.len() >= MIN_PREFIX_LEN && term.starts_with(token))
 }
 

@@ -22,11 +22,11 @@ use crate::dedup::dedup_blocks;
 use crate::error::{MonoklError, Result};
 use crate::file_io::FileIoError;
 use crate::query::{Modifier, ParsedTerm, QueryPlan, parse};
-use crate::rank::{DocStats, block_stats, rank_blocks};
+use crate::rank::{DocStats, block_stats, file_coverage_boosts, file_path_boosts, rank_blocks_by_file};
 use crate::text_search::{
     BATCH_FILES_PER_THREAD, DEFAULT_MAX_FILES, FileAccess, Incomplete, KeptText, MAX_FILE_BYTES, MAX_LINE_BYTES,
-    RETAINED_SOURCE_BYTES, Retention, TextSearchOptions, TextSearchResult, files_matching, matcher_builder, open_file,
-    search_in_batches_with,
+    MatchedPatterns, RETAINED_SOURCE_BYTES, Retention, TextSearchOptions, TextSearchResult, files_matching,
+    matcher_builder, open_file, search_in_batches_with,
 };
 use crate::tokens::tokenize;
 use crate::types::{CodeBlock, Diagnostic, DiagnosticKind, LineHit, RankedBlock};
@@ -252,7 +252,7 @@ fn search_reading(
     // The text of matching files is kept, up to the budget, so a file is opened once for search and analysis.
     let retention = Retention::new(seams.retain_bytes);
     let access = FileAccess { open: seams.open, retention: Some(&retention) };
-    let (found, mut retained) = search_in_batches_with(
+    let (found, mut retained, matched_patterns) = search_in_batches_with(
         &root,
         &patterns,
         &TextSearchOptions { allow_tests, respect_ignore_files, max_files, deadline, ..TextSearchOptions::default() },
@@ -327,7 +327,9 @@ fn search_reading(
     diagnostics.extend(partial);
 
     let df = document_frequencies(&candidates, &bm25_terms);
-    let ranked = dedup_blocks(rank_blocks(candidates, &bm25_terms, &df));
+    let boosts = file_boosts(&candidates, &root, &patterns, &bm25_terms, &matched_patterns);
+    let file_boost = |file: &Utf8Path| boosts.get(file).copied().unwrap_or(1.0);
+    let ranked = dedup_blocks(rank_blocks_by_file(candidates, &bm25_terms, &df, &file_boost));
 
     Ok(SearchResult { ranked, files_total: found.files_total, ceiling_hit: found.ceiling_hit, diagnostics })
 }
@@ -723,6 +725,37 @@ impl<'a> Sweep<'a> {
     }
 }
 
+/// The boost of each file that has a candidate block: its [`file_coverage_boosts`], from the patterns text search found
+/// in it, times its [`file_path_boosts`], from its path below `root` and the BM25 terms. A pattern given twice is one
+/// term.
+fn file_boosts<'f>(
+    candidates: &[Candidate],
+    root: &Utf8Path,
+    patterns: &[&str],
+    bm25_terms: &[&str],
+    matched_patterns: &'f MatchedPatterns,
+) -> FxHashMap<&'f Utf8Path, f64> {
+    let term_of: Vec<usize> =
+        patterns.iter().map(|pattern| patterns.iter().position(|other| other == pattern).unwrap_or(0)).collect();
+    let mut files: Vec<&Utf8Path> = candidates.iter().map(|(block, _)| block.file.as_path()).collect();
+    files.dedup();
+    let (files, terms): (Vec<&Utf8Path>, Vec<Vec<usize>>) = files
+        .into_iter()
+        .filter_map(|file| matched_patterns.get_key_value(file))
+        .map(|(file, matched)| {
+            let mut terms: Vec<usize> = matched.iter().filter_map(|&pattern| term_of.get(pattern).copied()).collect();
+            terms.sort_unstable();
+            terms.dedup();
+            (file.as_path(), terms)
+        })
+        .unzip();
+    let terms: Vec<&[usize]> = terms.iter().map(Vec::as_slice).collect();
+    let relatives: Vec<&Utf8Path> = files.iter().map(|file| file.strip_prefix(root).unwrap_or(file)).collect();
+    let coverage = file_coverage_boosts(&terms);
+    let path = file_path_boosts(&relatives, bm25_terms);
+    files.into_iter().zip(coverage.iter().zip(&path).map(|(coverage, path)| coverage * path)).collect()
+}
+
 /// Returns the text the user typed for `term`: a regex as written, a literal with its escaping undone.
 fn keyword(term: &ParsedTerm) -> String {
     if term.is_regex {
@@ -773,6 +806,7 @@ mod tests {
     use super::*;
     use crate::analysis::file_analysis::{Degradation, FileAnalysis};
     use crate::analysis::lang::LanguageAnalyzer;
+    use crate::rank::round6;
     use crate::text_search::BATCH_FILES_PER_THREAD;
     use crate::types::{ParentContext, SymbolKind};
 
@@ -1169,6 +1203,61 @@ mod tests {
         assert!(result.ranked[0].final_score > result.ranked[1].final_score);
         assert!(result.ranked[1].final_score > result.ranked[2].final_score);
         assert!(result.ranked[2].final_score.abs() < f64::EPSILON);
+    }
+
+    /// One block per file, on the file's first line.
+    fn first_line_registry() -> AnalyzerRegistry {
+        registry(|path, source| Ok((vec![block(path, source, 1, 1)], false)))
+    }
+
+    #[test]
+    fn a_block_in_a_file_whose_lines_match_more_query_terms_ranks_above_an_equal_block() {
+        // The blocks are the same `alpha()`; only b.ts also matches `beta`, on a line outside its block.
+        let (_dir, root) = tree(&[("a.ts", "alpha()\n"), ("b.ts", "alpha()\n// beta\n")]);
+        let result = search(&first_line_registry(), &request(&root, "alpha beta")).unwrap();
+        assert_eq!(files(&result, &root), ["b.ts", "a.ts"]);
+        let scores: Vec<f64> = result.ranked.iter().map(|ranked| ranked.final_score).collect();
+        assert_eq!(scores, [0.546_966, 0.410_225]);
+    }
+
+    fn scores(result: &SearchResult) -> Vec<f64> {
+        result.ranked.iter().map(|ranked| ranked.final_score).collect()
+    }
+
+    #[test]
+    fn a_block_under_a_docs_directory_scores_half_an_equal_block_in_source() {
+        let (_dir, root) = tree(&[("docs/a.ts", "alpha()\n"), ("src/a.ts", "alpha()\n")]);
+        let result = search(&first_line_registry(), &request(&root, "alpha")).unwrap();
+        assert_eq!(files(&result, &root), ["src/a.ts", "docs/a.ts"]);
+        let scores = scores(&result);
+        assert_eq!(scores[1], round6(scores[0] / 2.0));
+    }
+
+    #[test]
+    fn support_directories_above_the_search_root_do_not_demote() {
+        let (_dir, root) = tree(&[("docs/a.ts", "alpha()\n"), ("docs/examples/b.ts", "alpha()\n")]);
+        let result = search(&first_line_registry(), &request(&root.join("docs"), "alpha")).unwrap();
+        assert_eq!(files(&result, &root.join("docs")), ["a.ts", "examples/b.ts"]);
+        let scores = scores(&result);
+        assert_eq!(scores[1], round6(scores[0] / 2.0));
+    }
+
+    #[test]
+    fn a_block_in_a_file_whose_path_holds_a_query_term_ranks_above_an_equal_block() {
+        // Neither file's text holds `select`, so only the path tells them apart.
+        let (_dir, root) = tree(&[("other/a.ts", "alpha()\n"), ("select/a.ts", "alpha()\n")]);
+        let result = search(&first_line_registry(), &request(&root, "alpha select")).unwrap();
+        assert_eq!(files(&result, &root), ["select/a.ts", "other/a.ts"]);
+        let scores = scores(&result);
+        assert_eq!(scores, [0.683_708, 0.546_966]);
+    }
+
+    #[test]
+    fn a_term_given_twice_weighs_as_much_toward_file_coverage_as_a_term_given_once() {
+        let (_dir, root) = tree(&[("a.ts", "alpha()\n"), ("b.ts", "bravo()\n")]);
+        let result = search(&first_line_registry(), &request(&root, "alpha alpha bravo")).unwrap();
+        let scores: Vec<f64> = result.ranked.iter().map(|ranked| ranked.final_score).collect();
+        assert_eq!(scores[0], scores[1]);
     }
 
     #[test]

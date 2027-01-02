@@ -1,17 +1,23 @@
-//! Ranks code blocks by BM25 relevance, boosted by symbol kind and by query terms in the declared name.
+//! Ranks code blocks by BM25 relevance, boosted by symbol kind, by query terms in the declared name and by the file's
+//! query coverage and path.
 
 mod bm25;
 mod boost;
+mod coverage;
+mod path;
 mod tokenize_doc;
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::hash::BuildHasher;
 
+use camino::Utf8Path;
 use rayon::prelude::*;
 
 pub use bm25::{DocStats, round6, score};
 pub use boost::{name_match_boost, node_type_boost};
+pub use coverage::file_coverage_boosts;
+pub use path::{SUPPORT_DIRS, file_path_boosts, is_support_path};
 pub use tokenize_doc::block_stats;
 
 use crate::types::{CodeBlock, RankedBlock};
@@ -70,14 +76,28 @@ pub fn rank_blocks<S: BuildHasher + Sync>(
     query_terms: &[&str],
     df: &HashMap<String, usize, S>,
 ) -> Vec<RankedBlock> {
-    rank_counting(blocks, query_terms, df, &|| {})
+    rank_blocks_by_file(blocks, query_terms, df, &|_| 1.0)
 }
 
-/// [`rank_blocks`] that calls `on_compare` once for every pair of blocks the sort compares, so a test can count the work.
+/// [`rank_blocks`] with each block's `final_score` also multiplied by `file_boost` of its file, such as the product of
+/// [`file_coverage_boosts`] and [`file_path_boosts`]: `round6(bm25 * name_match_boost * node_type_boost * file_boost)`. The order is the same
+/// total order.
+pub fn rank_blocks_by_file<S: BuildHasher + Sync>(
+    blocks: Vec<(CodeBlock, DocStats)>,
+    query_terms: &[&str],
+    df: &HashMap<String, usize, S>,
+    file_boost: &(dyn Fn(&Utf8Path) -> f64 + Sync),
+) -> Vec<RankedBlock> {
+    rank_counting(blocks, query_terms, df, file_boost, &|| {})
+}
+
+/// [`rank_blocks_by_file`] that calls `on_compare` once for every pair of blocks the sort compares, so a test can count
+/// the work.
 fn rank_counting<S: BuildHasher + Sync>(
     blocks: Vec<(CodeBlock, DocStats)>,
     query_terms: &[&str],
     df: &HashMap<String, usize, S>,
+    file_boost: &(dyn Fn(&Utf8Path) -> f64 + Sync),
     on_compare: &(dyn Fn() + Sync),
 ) -> Vec<RankedBlock> {
     if blocks.is_empty() {
@@ -90,8 +110,12 @@ fn rank_counting<S: BuildHasher + Sync>(
         .into_par_iter()
         .map(|(block, stats)| {
             let bm25_score = score(&stats, query_terms, avg_doc_len, corpus_size, df);
-            let final_score =
-                round6(bm25_score * name_match_boost(&block, query_terms) * node_type_boost(block.node_kind));
+            let final_score = round6(
+                bm25_score
+                    * name_match_boost(&block, query_terms)
+                    * node_type_boost(block.node_kind)
+                    * file_boost(&block.file),
+            );
             RankedBlock { block, final_score, rank: 0 }
         })
         .collect();
@@ -184,7 +208,27 @@ mod tests {
         on_compare: &(dyn Fn() + Sync),
     ) -> Vec<RankedBlock> {
         let blocks = blocks.into_iter().map(|(block, tokens)| (block, stats(&tokens, terms))).collect();
-        rank_counting(blocks, terms, df, on_compare)
+        rank_counting(blocks, terms, df, &|_| 1.0, on_compare)
+    }
+
+    #[test]
+    fn a_file_boost_multiplies_the_scores_of_the_blocks_in_its_file() {
+        let input = |file: &str| {
+            let mut b = block(file, 1, 1, SymbolKind::Function, Vec::new());
+            b.code = "needle".into();
+            (b, stats(&tokens(&["needle"]), &["needle"]))
+        };
+        let df = HashMap::from([("needle".to_owned(), 2)]);
+        let plain = rank_blocks(vec![input("a.ts"), input("b.ts")], &["needle"], &df);
+        let boosted = rank_blocks_by_file(vec![input("a.ts"), input("b.ts")], &["needle"], &df, &|file| {
+            if file == "b.ts" { 1.5 } else { 1.0 }
+        });
+        let scores = |ranked: &[RankedBlock]| -> Vec<(String, f64)> {
+            ranked.iter().map(|r| (r.block.file.to_string(), r.final_score)).collect()
+        };
+        let base = plain[0].final_score;
+        assert_eq!(scores(&plain), [("a.ts".to_owned(), base), ("b.ts".to_owned(), base)]);
+        assert_eq!(scores(&boosted), [("b.ts".to_owned(), round6(base * 1.5)), ("a.ts".to_owned(), base)]);
     }
 
     /// Four times the blocks must cost a little over four times the sort comparisons (n log n): a quadratic step would
