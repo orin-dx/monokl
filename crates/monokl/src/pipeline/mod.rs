@@ -22,7 +22,7 @@ use crate::dedup::dedup_blocks;
 use crate::error::{MonoklError, Result};
 use crate::file_io::FileIoError;
 use crate::query::{Modifier, ParsedTerm, QueryPlan, parse};
-use crate::rank::{DocStats, block_stats, file_coverage_boosts, rank_blocks_by_file};
+use crate::rank::{DocStats, block_stats, file_coverage_boosts, file_path_boosts, rank_blocks_by_file};
 use crate::text_search::{
     BATCH_FILES_PER_THREAD, DEFAULT_MAX_FILES, FileAccess, Incomplete, KeptText, MAX_FILE_BYTES, MAX_LINE_BYTES,
     MatchedPatterns, RETAINED_SOURCE_BYTES, Retention, TextSearchOptions, TextSearchResult, files_matching,
@@ -327,7 +327,7 @@ fn search_reading(
     diagnostics.extend(partial);
 
     let df = document_frequencies(&candidates, &bm25_terms);
-    let boosts = coverage_boosts(&candidates, &patterns, &matched_patterns);
+    let boosts = file_boosts(&candidates, &root, &patterns, &bm25_terms, &matched_patterns);
     let file_boost = |file: &Utf8Path| boosts.get(file).copied().unwrap_or(1.0);
     let ranked = dedup_blocks(rank_blocks_by_file(candidates, &bm25_terms, &df, &file_boost));
 
@@ -725,11 +725,14 @@ impl<'a> Sweep<'a> {
     }
 }
 
-/// The [`file_coverage_boosts`] of the files that have a candidate block, from the patterns text search found in each.
-/// A pattern given twice is one term.
-fn coverage_boosts<'f>(
+/// The boost of each file that has a candidate block: its [`file_coverage_boosts`], from the patterns text search found
+/// in it, times its [`file_path_boosts`], from its path below `root` and the BM25 terms. A pattern given twice is one
+/// term.
+fn file_boosts<'f>(
     candidates: &[Candidate],
+    root: &Utf8Path,
     patterns: &[&str],
+    bm25_terms: &[&str],
     matched_patterns: &'f MatchedPatterns,
 ) -> FxHashMap<&'f Utf8Path, f64> {
     let term_of: Vec<usize> =
@@ -747,7 +750,10 @@ fn coverage_boosts<'f>(
         })
         .unzip();
     let terms: Vec<&[usize]> = terms.iter().map(Vec::as_slice).collect();
-    files.into_iter().zip(file_coverage_boosts(&terms)).collect()
+    let relatives: Vec<&Utf8Path> = files.iter().map(|file| file.strip_prefix(root).unwrap_or(file)).collect();
+    let coverage = file_coverage_boosts(&terms);
+    let path = file_path_boosts(&relatives, bm25_terms);
+    files.into_iter().zip(coverage.iter().zip(&path).map(|(coverage, path)| coverage * path)).collect()
 }
 
 /// Returns the text the user typed for `term`: a regex as written, a literal with its escaping undone.
@@ -800,6 +806,7 @@ mod tests {
     use super::*;
     use crate::analysis::file_analysis::{Degradation, FileAnalysis};
     use crate::analysis::lang::LanguageAnalyzer;
+    use crate::rank::round6;
     use crate::text_search::BATCH_FILES_PER_THREAD;
     use crate::types::{ParentContext, SymbolKind};
 
@@ -1211,6 +1218,38 @@ mod tests {
         assert_eq!(files(&result, &root), ["b.ts", "a.ts"]);
         let scores: Vec<f64> = result.ranked.iter().map(|ranked| ranked.final_score).collect();
         assert_eq!(scores, [0.546_966, 0.410_225]);
+    }
+
+    fn scores(result: &SearchResult) -> Vec<f64> {
+        result.ranked.iter().map(|ranked| ranked.final_score).collect()
+    }
+
+    #[test]
+    fn a_block_under_a_docs_directory_scores_half_an_equal_block_in_source() {
+        let (_dir, root) = tree(&[("docs/a.ts", "alpha()\n"), ("src/a.ts", "alpha()\n")]);
+        let result = search(&first_line_registry(), &request(&root, "alpha")).unwrap();
+        assert_eq!(files(&result, &root), ["src/a.ts", "docs/a.ts"]);
+        let scores = scores(&result);
+        assert_eq!(scores[1], round6(scores[0] / 2.0));
+    }
+
+    #[test]
+    fn support_directories_above_the_search_root_do_not_demote() {
+        let (_dir, root) = tree(&[("docs/a.ts", "alpha()\n"), ("docs/examples/b.ts", "alpha()\n")]);
+        let result = search(&first_line_registry(), &request(&root.join("docs"), "alpha")).unwrap();
+        assert_eq!(files(&result, &root.join("docs")), ["a.ts", "examples/b.ts"]);
+        let scores = scores(&result);
+        assert_eq!(scores[1], round6(scores[0] / 2.0));
+    }
+
+    #[test]
+    fn a_block_in_a_file_whose_path_holds_a_query_term_ranks_above_an_equal_block() {
+        // Neither file's text holds `select`, so only the path tells them apart.
+        let (_dir, root) = tree(&[("other/a.ts", "alpha()\n"), ("select/a.ts", "alpha()\n")]);
+        let result = search(&first_line_registry(), &request(&root, "alpha select")).unwrap();
+        assert_eq!(files(&result, &root), ["select/a.ts", "other/a.ts"]);
+        let scores = scores(&result);
+        assert_eq!(scores, [0.683_708, 0.546_966]);
     }
 
     #[test]

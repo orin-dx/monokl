@@ -1,8 +1,10 @@
-//! Ranks code blocks by BM25 relevance, boosted by symbol kind and by query terms in the declared name.
+//! Ranks code blocks by BM25 relevance, boosted by symbol kind, by query terms in the declared name and by the file's
+//! query coverage and path.
 
 mod bm25;
 mod boost;
 mod coverage;
+mod path;
 mod tokenize_doc;
 
 use std::cmp::Ordering;
@@ -15,6 +17,7 @@ use rayon::prelude::*;
 pub use bm25::{DocStats, round6, score};
 pub use boost::{name_match_boost, node_type_boost};
 pub use coverage::file_coverage_boosts;
+pub use path::{SUPPORT_DIRS, file_path_boosts, is_support_path};
 pub use tokenize_doc::block_stats;
 
 use crate::types::{CodeBlock, RankedBlock};
@@ -76,8 +79,8 @@ pub fn rank_blocks<S: BuildHasher + Sync>(
     rank_blocks_by_file(blocks, query_terms, df, &|_| 1.0)
 }
 
-/// [`rank_blocks`] with each block's `final_score` also multiplied by `file_boost` of its file, such as a boost from
-/// [`file_coverage_boosts`]: `round6(bm25 * name_match_boost * node_type_boost * file_boost)`. The order is the same
+/// [`rank_blocks`] with each block's `final_score` also multiplied by `file_boost` of its file, such as the product of
+/// [`file_coverage_boosts`] and [`file_path_boosts`]: `round6(bm25 * name_match_boost * node_type_boost * file_boost)`. The order is the same
 /// total order.
 pub fn rank_blocks_by_file<S: BuildHasher + Sync>(
     blocks: Vec<(CodeBlock, DocStats)>,
