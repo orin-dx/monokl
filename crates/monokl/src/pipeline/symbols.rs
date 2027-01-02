@@ -169,6 +169,25 @@ mod tests {
     }
 
     #[test]
+    fn the_items_inside_macro_wrappers_are_listed_and_the_wrappers_are_not() {
+        let file = [Utf8PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/symbols/macro_items.rs"))];
+        let s = |text: &str| text.to_owned();
+        let row =
+            |line, kind, parent: Option<&str>, name: &str| (s("macro_items.rs"), line, kind, parent.map(s), s(name));
+        assert_eq!(
+            listing(&run(&file, false)),
+            vec![
+                row(2, "function", None, "spawn"),
+                row(10, "struct", None, "Listener"),
+                row(16, "impl", None, "Listener"),
+                row(18, "method", Some("impl Listener"), "accept"),
+                row(25, "struct", None, "Pinned"),
+                row(37, "function", None, "calls"),
+            ]
+        );
+    }
+
+    #[test]
     fn the_named_blocks_of_each_file_are_listed_in_path_order_and_a_file_named_twice_once() {
         let files = [
             fixture("src/utils/validation.ts"),

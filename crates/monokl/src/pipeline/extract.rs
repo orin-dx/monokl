@@ -253,6 +253,22 @@ mod tests {
     }
 
     #[test]
+    fn a_name_or_line_inside_a_macro_wrapper_returns_the_item_it_wraps() {
+        let file = Utf8PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/symbols/macro_items.rs"));
+        let spawn = (
+            "macro_items.rs".to_owned(),
+            2,
+            5,
+            "/// Spawns a task.\n    pub fn spawn() -> u32 {\n        1\n    }".to_owned(),
+        );
+        assert_eq!(listing(&run(&[named(&file, "spawn")])), vec![spawn.clone()]);
+        assert_eq!(listing(&run(&[at(&file, 4)])), vec![spawn]);
+        let lines: Vec<(usize, usize)> =
+            run(&[at(&file, 19)]).blocks.iter().map(|b| (b.line_start, b.line_end)).collect();
+        assert_eq!(lines, vec![(18, 20)]);
+    }
+
+    #[test]
     fn a_line_inside_a_member_returns_the_member_and_not_its_holder() {
         let (_dir, root) = tree(&[("cart.rs", CART)]);
         let file = root.join("cart.rs");

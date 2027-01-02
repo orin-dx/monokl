@@ -154,12 +154,14 @@ pub mod outer {
 #[test]
 fn a_block_span_slices_the_source_to_its_code() {
     let crab = "// \u{e9}\u{1f980}\nfn crab() {\n    let s = \"\u{e9}\";\n    s\n}\n";
-    for source in [KINDS, IMPLS, TESTED, crab] {
+    for source in [KINDS, IMPLS, TESTED, MACRO_ITEMS, crab] {
         let analysis = analyze_source(source);
         let all = listed(&analysis);
         assert!(!all.is_empty());
         for block in all {
             assert_eq!(&source[block.span.clone()], block.code);
+            let head = &source[block.signature_span.clone().unwrap()];
+            assert!(head.starts_with(block.symbol_signature.as_deref().unwrap().split(' ').next().unwrap()), "{head}");
         }
     }
 }
@@ -197,8 +199,13 @@ fn a_member_points_at_the_block_of_the_item_that_holds_it() {
 
 #[test]
 fn a_parent_index_is_set_exactly_when_the_parent_is_and_points_at_an_enclosing_earlier_block() {
-    let analysis = analyze_source(TESTED);
-    let all = listed(&analysis);
+    for source in [TESTED, MACRO_ITEMS, NESTED_TEST_WRAPPER] {
+        assert_parents_enclose(&analyze_source(source));
+    }
+}
+
+fn assert_parents_enclose(analysis: &FileAnalysis) {
+    let all = listed(analysis);
     for (index, block) in all.iter().enumerate() {
         assert_eq!(block.parent_index.is_some(), block.parent.is_some());
         let Some(parent_index) = block.parent_index else { continue };
@@ -264,7 +271,7 @@ fn modules_and_the_items_in_them_name_themselves() {
 #[test]
 fn a_macro_call_and_an_extern_block_declare_no_name() {
     let analysis =
-        analyze_source("thread_local! {\n    static X: u8 = 1;\n}\n\nextern \"C\" {\n    fn ffi(x: u32);\n}\n");
+        analyze_source("lazy_static! {\n    static ref X: u8 = 1;\n}\n\nextern \"C\" {\n    fn ffi(x: u32);\n}\n");
     assert_eq!(names(&analysis.blocks), [None, None]);
 }
 
@@ -409,7 +416,7 @@ fn item_macro_calls_and_extern_blocks_are_blocks() {
     assert_eq!(
         rows(&analysis.blocks),
         [
-            (1, 3, SymbolKind::Macro, "thread_local!", None),
+            (2, 2, SymbolKind::Variable, "static X: u8", None),
             (5, 7, SymbolKind::Macro, "lazy_static::lazy_static!", None),
             (9, 11, SymbolKind::Other, "extern \"C\"", None),
         ]
@@ -425,11 +432,111 @@ fn a_search_finds_a_name_declared_inside_an_item_macro_or_extern_block() {
     )]);
     assert_eq!(
         found(&find(&root, "TL_FROB", false, None), &root),
-        [("m.rs".to_owned(), 1, 3, SymbolKind::Macro, None, vec![2])]
+        [("m.rs".to_owned(), 2, 2, SymbolKind::Variable, None, vec![2])]
     );
     assert_eq!(
         found(&find(&root, "ffi_decl_word", false, None), &root),
         [("m.rs".to_owned(), 5, 7, SymbolKind::Other, None, vec![6])]
+    );
+}
+
+const MACRO_ITEMS: &str = include_str!("../../../tests/fixtures/symbols/macro_items.rs");
+
+#[test]
+fn the_items_a_macro_call_wraps_are_blocks_as_if_the_call_were_not_there() {
+    let analysis = RustAnalyzer::every_declaration().analyze(Utf8Path::new("a.rs"), MACRO_ITEMS.to_owned()).unwrap();
+    let listener = Some((SymbolKind::Impl, "Listener"));
+    assert_eq!(
+        rows(&analysis.blocks),
+        [
+            (2, 5, SymbolKind::Function, "pub fn spawn() -> u32", None),
+            (10, 12, SymbolKind::Struct, "pub struct Listener", None),
+            (16, 22, SymbolKind::Impl, "impl Listener", None),
+            (18, 20, SymbolKind::Method, "pub fn accept(&self) -> u16", listener),
+            (25, 28, SymbolKind::Struct, "pub struct Pinned<F>", None),
+            (31, 33, SymbolKind::Macro, "lazy_static!", None),
+            (35, 35, SymbolKind::Macro, "const_assert!", None),
+            (37, 40, SymbolKind::Function, "fn calls() -> Vec<u32>", None),
+        ]
+    );
+    assert_eq!(analysis.blocks[0].code, "/// Spawns a task.\n    pub fn spawn() -> u32 {\n        1\n    }");
+    assert_eq!(analysis.blocks[0].span.start, MACRO_ITEMS.find("/// Spawns").unwrap());
+    assert!(!analysis.had_parse_errors);
+}
+
+const NESTED_TEST_WRAPPER: &str = "\
+#[cfg(test)]
+cfg_rt! {
+    fn helper() {}
+
+    mod inner {
+        cfg_net! {
+            pub fn deep() {}
+        }
+    }
+}
+
+impl Cart {
+    #[cfg(test)]
+    cfg_rt! {
+        const SEED: u8 = 1;
+    }
+}
+";
+
+#[test]
+fn a_wrapper_marked_as_test_code_makes_what_it_wraps_test_code_at_every_depth() {
+    let analysis = analyze_source(NESTED_TEST_WRAPPER);
+    assert_eq!(rows(&analysis.blocks), [(12, 17, SymbolKind::Impl, "impl Cart", None)]);
+    let inner = Some((SymbolKind::Module, "inner"));
+    assert_eq!(
+        rows(&analysis.test_blocks),
+        [
+            (3, 3, SymbolKind::Function, "fn helper()", None),
+            (5, 9, SymbolKind::Module, "mod inner", None),
+            (7, 7, SymbolKind::Function, "pub fn deep()", inner),
+            (15, 15, SymbolKind::Variable, "const SEED: u8", Some((SymbolKind::Impl, "Cart"))),
+        ]
+    );
+}
+
+#[test]
+fn a_macro_body_that_is_not_only_items_stays_one_block_of_the_call() {
+    for body in ["1, 2", "static ref X: u8 = 1;", "fn ok() {} let x = 1;", "fn broken( {}", ""] {
+        let source = format!("wrap! {{\n{body}\n}}\n");
+        let analysis = analyze_source(&source);
+        assert_eq!(rows(&analysis.blocks), [(1, 3, SymbolKind::Macro, "wrap!", None)], "{body}");
+    }
+}
+
+#[test]
+fn a_wrapper_past_the_reparse_budget_stays_one_block_and_nothing_is_lost() {
+    let source = "outer! {\n    inner! {\n        fn f() {}\n    }\n}\n";
+    let blocks = |budget: usize| {
+        let blocks = parse::extract_reparsing_at_most(source, budget).blocks;
+        blocks
+            .iter()
+            .map(|b| (b.line_start, b.line_end, b.node_kind, b.symbol_signature.clone().unwrap()))
+            .collect::<Vec<_>>()
+    };
+    let inner_len = "\n        fn f() {}\n    ".len();
+    let outer_len = source.len() - "outer! {}\n".len();
+    assert_eq!(blocks(outer_len + inner_len), [(3, 3, SymbolKind::Function, "fn f()".to_owned())]);
+    assert_eq!(blocks(outer_len + inner_len - 1), [(2, 4, SymbolKind::Macro, "inner!".to_owned())]);
+    assert_eq!(blocks(outer_len - 1), [(1, 5, SymbolKind::Macro, "outer!".to_owned())]);
+}
+
+#[test]
+fn a_search_credits_a_match_inside_a_wrapper_to_the_item_that_holds_it() {
+    let (_dir, root) = tree(&[("m.rs", MACRO_ITEMS)]);
+    let mut port = found(&find(&root, "port", false, None), &root);
+    port.sort_by_key(|row| row.1);
+    assert_eq!(
+        port,
+        [
+            ("m.rs".to_owned(), 10, 12, SymbolKind::Struct, None, vec![11]),
+            ("m.rs".to_owned(), 18, 20, SymbolKind::Method, Some("Listener".to_owned()), vec![19]),
+        ]
     );
 }
 

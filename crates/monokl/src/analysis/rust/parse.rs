@@ -35,6 +35,11 @@ pub(super) const MAX_PARSED_SOURCE_LEN: usize = 4 << 20;
 /// the depth, so the cap also bounds a worst-case parse to milliseconds.
 pub(crate) const MAX_NESTING_LEVELS: usize = 256;
 
+/// The most bytes of macro token trees parsed again as items, over one file and every depth of wrappers in it. A
+/// wrapper's body is at most the file, so this bounds the parse work of a file to twice what [`MAX_PARSED_SOURCE_LEN`]
+/// was measured at. A wrapper past it stays one block of the call, whose text a search still reads.
+const MAX_REPARSED_LEN: usize = MAX_PARSED_SOURCE_LEN;
+
 /// Everything extracted from one file, before it is wrapped in a `FileAnalysis`.
 #[derive(Debug, Default)]
 pub(super) struct Extraction {
@@ -83,6 +88,16 @@ fn parse_and_extract(
     every_declaration: bool,
     occurrences_of: Option<&str>,
 ) -> Extraction {
+    parse_and_extract_within(path, source, every_declaration, occurrences_of, MAX_REPARSED_LEN)
+}
+
+fn parse_and_extract_within(
+    path: &Utf8Path,
+    source: &str,
+    every_declaration: bool,
+    occurrences_of: Option<&str>,
+    reparse_budget: usize,
+) -> Extraction {
     let parse = SourceFile::parse(source, Edition::CURRENT);
     let had_parse_errors = !parse.errors().is_empty();
     // The root of a parse is always a source file, so the cast cannot fail; the let-else keeps that out of a panic.
@@ -96,6 +111,8 @@ fn parse_and_extract(
         lines: LineIndex::new(source),
         every_declaration,
         recorded: Vec::new(),
+        offset: TextSize::new(0),
+        reparse_budget,
     };
     let file_is_test = file.attrs().any(|attr| attr.excl_token().is_some() && is_test_attr(&attr));
     walker.items(file.items(), None, file_is_test);
@@ -113,6 +130,13 @@ fn occurrences(root: &SyntaxNode, name: &str) -> Vec<Range<usize>> {
         .filter(|token| token.text().strip_prefix("r#").unwrap_or(token.text()) == name)
         .map(|token| usize::from(token.text_range().start())..usize::from(token.text_range().end()))
         .collect()
+}
+
+/// [`extract`] with at most `budget` bytes of token trees parsed again as items, for a test of the budget.
+#[cfg(test)]
+pub(super) fn extract_reparsing_at_most(source: &str, budget: usize) -> Extraction {
+    on_parse_stack(|| parse_and_extract_within(Utf8Path::new("a.rs"), source, false, None, budget))
+        .unwrap_or_else(Extraction::degraded)
 }
 
 /// Parses and extracts every declaration on the calling thread, for a test that supplies its own stack.
@@ -160,6 +184,11 @@ struct Walker<'s> {
     /// Every block in the order it was found, with whether it is test code. A block's `parent_index` is its parent's
     /// position here until [`Walker::finish`] splits the list.
     recorded: Vec<(CodeBlock, bool)>,
+    /// Where the tree being walked starts in `source`: zero for the file, the start of a macro's body for the items
+    /// parsed from it (see [`Walker::wrapped`]).
+    offset: TextSize,
+    /// The bytes of token trees still allowed to be parsed again, from [`MAX_REPARSED_LEN`].
+    reparse_budget: usize,
 }
 
 impl Walker<'_> {
@@ -171,6 +200,49 @@ impl Walker<'_> {
         self.lines.line(u32::from(offset))
     }
 
+    /// `range` of the tree being walked, as a range of `source`.
+    fn at(&self, range: TextRange) -> TextRange {
+        range + self.offset
+    }
+
+    /// The items of a macro call's token tree, when its body parses as nothing but items: `cfg_rt! { pub fn spawn() {} }`
+    /// or `pin_project! { struct S { .. } }`. Returns the parsed body and where it starts in `source`. A body that does
+    /// not parse cleanly (`vec![1, 2]`, `lazy_static!`'s `static ref`), holds no item, nests too deeply or would
+    /// overrun the reparse budget returns `None`, and the call stays one block.
+    fn wrapped(&mut self, call: &ast::MacroCall) -> Option<(SourceFile, TextSize)> {
+        let tree = self.at(call.token_tree()?.syntax().text_range());
+        let source = self.source;
+        let text = source.get(usize::from(tree.start())..usize::from(tree.end()))?;
+        let closer = match text.as_bytes().first()? {
+            b'{' => b'}',
+            b'(' => b')',
+            b'[' => b']',
+            _ => return None,
+        };
+        if text.len() < 2 || text.as_bytes().last() != Some(&closer) {
+            return None;
+        }
+        let body = text.get(1..text.len() - 1)?;
+        self.reparse_budget = self.reparse_budget.checked_sub(body.len())?;
+        nesting::check(body, Syntax::Rust, MAX_NESTING_LEVELS).ok()?;
+        let parse = SourceFile::parse(body, Edition::CURRENT);
+        if !parse.errors().is_empty() {
+            return None;
+        }
+        let file = parse.tree();
+        file.items().next()?;
+        Some((file, tree.start() + TextSize::new(1)))
+    }
+
+    /// Walks `body`, parsed from the token tree at `offset`, with offsets shifted back to `source`, then restores the
+    /// offset of the tree that holds it.
+    fn within<T>(&mut self, offset: TextSize, walk: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = std::mem::replace(&mut self.offset, offset);
+        let out = walk(self);
+        self.offset = outer;
+        out
+    }
+
     /// Walks the items of a file or an inline module. Each becomes a block, then its own members do. `in_test` marks
     /// the items as test code when an enclosing item or file is.
     fn items(&mut self, items: impl Iterator<Item = ast::Item>, holder: Option<&Holder>, in_test: bool) {
@@ -180,8 +252,15 @@ impl Walker<'_> {
     }
 
     fn item(&mut self, item: &ast::Item, holder: Option<&Holder>, in_test: bool) {
-        let Some((kind, name)) = describe(item) else { return };
         let in_test = in_test || item.attrs().any(|attr| is_test_attr(&attr));
+        // A wrapper such as `cfg_rt! { .. }` is walked as if its items stood in its place, with the same holder.
+        if let ast::Item::MacroCall(call) = item
+            && let Some((body, offset)) = self.wrapped(call)
+        {
+            self.within(offset, |walker| walker.items(body.items(), holder, in_test));
+            return;
+        }
+        let Some((kind, name)) = describe(item) else { return };
         let block = self.record(item.syntax(), kind, name.clone(), holder, in_test);
 
         let Some(name) = name else { return };
@@ -213,40 +292,50 @@ impl Walker<'_> {
     /// A block for each method with a body in an `impl` or trait, at least [`MIN_MEMBER_LINES`] long unless it is test
     /// code. Any other member (a bodiless method, a constant, a type, a macro call) gets one only when it is itself
     /// marked as test code, so its matches do not go to the holder. With every declaration, every member with a name
-    /// gets one.
+    /// gets one. A macro call whose body parses as members is walked as if they stood in its place.
     fn methods(&mut self, list: Option<ast::AssocItemList>, holder: &Holder, in_test: bool) {
         let Some(list) = list else { return };
         for member in list.assoc_items() {
-            let marked = member.attrs().any(|attr| is_test_attr(&attr));
-            let (kind, name, node) = match &member {
-                ast::AssocItem::Fn(function) if function.body().is_some() => {
-                    if function.name().is_none() {
-                        continue;
-                    }
-                    let in_test = in_test || marked;
-                    let range = function.syntax().text_range();
-                    // A short test method still gets a block, so a search can tell its matches from the holder's.
-                    let short = self.line_of(range.end()) - self.line_of(range.start()) + 1 < MIN_MEMBER_LINES;
-                    if short && !in_test && !self.every_declaration {
-                        continue;
-                    }
-                    self.record(
-                        function.syntax(),
-                        SymbolKind::Method,
-                        declared(function.name()),
-                        Some(holder),
-                        in_test,
-                    );
-                    continue;
+            self.member(&member, holder, in_test, false);
+        }
+    }
+
+    /// One member of an `impl` or trait; `wrapper_marked` when a macro call around it is marked as test code.
+    fn member(&mut self, member: &ast::AssocItem, holder: &Holder, in_test: bool, wrapper_marked: bool) {
+        let marked = wrapper_marked || member.attrs().any(|attr| is_test_attr(&attr));
+        let (kind, name, node) = match member {
+            ast::AssocItem::Fn(function) if function.body().is_some() => {
+                if function.name().is_none() {
+                    return;
                 }
-                ast::AssocItem::Fn(function) => (SymbolKind::Method, declared(function.name()), function.syntax()),
-                ast::AssocItem::Const(item) => (SymbolKind::Variable, declared(item.name()), item.syntax()),
-                ast::AssocItem::TypeAlias(item) => (SymbolKind::TypeAlias, declared(item.name()), item.syntax()),
-                ast::AssocItem::MacroCall(call) => (SymbolKind::Macro, None, call.syntax()),
-            };
-            if marked || (self.every_declaration && name.is_some()) {
-                self.record(node, kind, name, Some(holder), in_test || marked);
+                let in_test = in_test || marked;
+                let range = self.at(function.syntax().text_range());
+                // A short test method still gets a block, so a search can tell its matches from the holder's.
+                let short = self.line_of(range.end()) - self.line_of(range.start()) + 1 < MIN_MEMBER_LINES;
+                if short && !in_test && !self.every_declaration {
+                    return;
+                }
+                self.record(function.syntax(), SymbolKind::Method, declared(function.name()), Some(holder), in_test);
+                return;
             }
+            ast::AssocItem::Fn(function) => (SymbolKind::Method, declared(function.name()), function.syntax()),
+            ast::AssocItem::Const(item) => (SymbolKind::Variable, declared(item.name()), item.syntax()),
+            ast::AssocItem::TypeAlias(item) => (SymbolKind::TypeAlias, declared(item.name()), item.syntax()),
+            ast::AssocItem::MacroCall(call) => {
+                if let Some((body, offset)) = self.wrapped(call) {
+                    self.within(offset, |walker| {
+                        // An item that cannot be a member (a `struct` in an `impl`) is not one here either.
+                        for item in body.items().filter_map(|item| ast::AssocItem::cast(item.syntax().clone())) {
+                            walker.member(&item, holder, in_test, marked);
+                        }
+                    });
+                    return;
+                }
+                (SymbolKind::Macro, None, call.syntax())
+            }
+        };
+        if marked || (self.every_declaration && name.is_some()) {
+            self.record(node, kind, name, Some(holder), in_test || marked);
         }
     }
 
@@ -260,7 +349,7 @@ impl Walker<'_> {
         in_test: bool,
     ) -> usize {
         let (signature, head, where_start) = self.signature(node);
-        let range = node.text_range();
+        let range = self.at(node.text_range());
         let block = CodeBlock {
             file: self.path.to_owned(),
             line_start: self.line_of(range.start()),
@@ -314,7 +403,7 @@ impl Walker<'_> {
     fn signature(&self, node: &SyntaxNode) -> (String, Range<usize>, Option<usize>) {
         let mut start = None;
         let mut where_start = None;
-        let mut end = node.text_range().end();
+        let mut end = self.at(node.text_range()).end();
         let mut head_end = end;
         for element in node.children_with_tokens() {
             let kind = element.kind();
@@ -325,10 +414,10 @@ impl Walker<'_> {
                 ) {
                     continue;
                 }
-                start = Some(element.text_range().start());
+                start = Some(self.at(element.text_range()).start());
             }
             if kind == SyntaxKind::WHERE_CLAUSE {
-                where_start = Some(usize::from(element.text_range().start()));
+                where_start = Some(usize::from(self.at(element.text_range()).start()));
             }
             let is_body = match &element {
                 NodeOrToken::Node(_) => matches!(
@@ -344,8 +433,9 @@ impl Walker<'_> {
                 NodeOrToken::Token(_) => kind == SyntaxKind::EQ,
             };
             if is_body {
-                end = element.text_range().start();
-                let body = self.text(element.text_range());
+                let body_range = self.at(element.text_range());
+                end = body_range.start();
+                let body = self.text(body_range);
                 let head_len = if body.starts_with('{') { block_head_len(body) } else { 0 };
                 head_end = end + TextSize::try_from(head_len).unwrap_or_default();
                 break;
@@ -388,8 +478,8 @@ fn describe(item: &ast::Item) -> Option<(SymbolKind, Option<String>)> {
             };
             (SymbolKind::Impl, name)
         }
-        // These declare no name of their own, but what they hold (`thread_local!`'s statics, an `extern` block's
-        // functions) is searchable only through a block.
+        // These declare no name of their own, but what they hold (`lazy_static!`'s statics, which do not parse as
+        // items, an `extern` block's functions) is searchable only through a block.
         ast::Item::MacroCall(_) => (SymbolKind::Macro, None),
         ast::Item::ExternBlock(_) => (SymbolKind::Other, None),
         ast::Item::AsmExpr(_) | ast::Item::ExternCrate(_) | ast::Item::Use(_) => return None,
