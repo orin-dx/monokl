@@ -133,7 +133,7 @@ pub(super) fn analyze_mentions<T: Send>(
         let options =
             TextSearchOptions { allow_tests, respect_ignore_files, max_files, deadline, ..Default::default() };
         let batch = || rayon::current_num_threads() * crate::text_search::BATCH_FILES_PER_THREAD;
-        let (mut searched, mut retained) =
+        let (mut searched, mut retained, _) =
             search_in_batches_with(&root, &[pattern.as_str()], &options, &wanted, batch, &access)?;
         // The analysis finds the name again in the whole text, so a matching line cut short loses nothing here.
         searched.truncated_lines = 0;

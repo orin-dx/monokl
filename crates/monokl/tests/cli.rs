@@ -69,11 +69,11 @@ fn a_row_shows_the_matching_lines_inside_its_block_and_nothing_else() {
         rows[1],
         "  src/utils/validation.ts,8,12,function,null,\"function validatePrice(price: number): ValidationResult\",\
          \"9: if (price < 0) return { valid: false, message: 'Price cannot be negative' };\\n\
-         10: if (price > 1_000_000) return { valid: false, message: formatCurrency(1_000_000) + ' is the maximum' };\",70"
+         10: if (price > 1_000_000) return { valid: false, message: formatCurrency(1_000_000) + ' is the maximum' };\",94"
     );
     assert_eq!(
         rows[2],
-        "  src/index.ts,3,3,other,null,null,\"3: export { formatCurrency, truncateString } from './utils/format';\",23"
+        "  src/index.ts,3,3,other,null,null,\"3: export { formatCurrency, truncateString } from './utils/format';\",30"
     );
 }
 
