@@ -197,6 +197,22 @@ mod tests {
     }
 
     #[test]
+    fn a_name_declared_inside_a_macro_wrapper_is_found_with_its_exact_lines() {
+        let s = |text: &str| text.to_owned();
+        let file = [fixtures("symbols/macro_items.rs")];
+        assert_eq!(listing(&run("spawn", &file, false)), vec![(s("macro_items.rs"), 2, 5, "function", None)]);
+        assert_eq!(
+            listing(&run("accept", &file, false)),
+            vec![(s("macro_items.rs"), 18, 20, "method", Some(s("impl Listener")))]
+        );
+        assert_eq!(
+            listing(&run("Listener", &file, false)),
+            vec![(s("macro_items.rs"), 10, 12, "struct", None), (s("macro_items.rs"), 16, 22, "impl", None)]
+        );
+        assert_eq!(listing(&run("NOT_ITEMS", &file, false)), vec![]);
+    }
+
+    #[test]
     fn test_code_declares_a_name_only_when_asked_for() {
         let (_dir, root) =
             tree(&[("lib.rs", b"impl Ledger {\n    #[test]\n    fn checks() {}\n}\n\nfn checks() {}\n")]);

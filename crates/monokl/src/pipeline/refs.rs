@@ -252,6 +252,33 @@ mod tests {
     }
 
     #[test]
+    fn a_use_inside_a_macro_wrapper_belongs_to_the_item_the_wrapper_holds() {
+        let s = |text: &str| text.to_owned();
+        let result = run("spawn", &[fixtures("symbols/macro_items.rs")], false);
+        assert_eq!(
+            listing(&result),
+            vec![
+                (
+                    s("macro_items.rs"),
+                    38,
+                    Some(s("function calls")),
+                    RefPlace::InBlock,
+                    1,
+                    s("    println!(\"{}\", spawn());")
+                ),
+                (
+                    s("macro_items.rs"),
+                    3,
+                    Some(s("function spawn")),
+                    RefPlace::InDeclaration,
+                    1,
+                    s("    pub fn spawn() -> u32 {")
+                ),
+            ]
+        );
+    }
+
+    #[test]
     fn a_name_in_comments_and_strings_only_is_no_reference_but_its_file_is_counted() {
         let (_dir, root) = tree(&[("a.ts", "// price\nconst label = 'price';\nconst t = `price ${label}`;\n")]);
         let result = run("price", &[root], false);

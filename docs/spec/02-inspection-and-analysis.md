@@ -1087,7 +1087,7 @@ Snippet trimmed to 120 chars.
 - **Definitions.** Every block whose name is `NAME`, in file and line order: a Rust struct and its `impl` both, test code only with `--tests`. Exports are not required: a declaration that is not exported is still a definition, and a re-export is not one.
 - **Rows.** `file,lineStart,lineEnd,nodeKind,parent,symbolSignature`, with a `help` line naming the `monokl extract` command for the listed blocks. Code is not printed: over ten real lookups the rows cost 167 to 1,791 bytes and the whole blocks 111 to 25,359.
 - **Not found.** No declaration is `error: not_found` (exit 1), with a hint that counts the files holding the text.
-- **Not built.** `--from-file` narrowing, the re-export chain walker, `react-hook`/`react-component` kinds, JSON output. Rust items inside a macro call (`cfg_rt! { ... }`) are not blocks, so they are not found.
+- **Not built.** `--from-file` narrowing, the re-export chain walker, `react-hook`/`react-component` kinds, JSON output. Rust items inside a `macro_rules!` body, or inside a macro call whose body does not parse as items on its own, are not blocks, so they are not found.
 
 ### Purpose
 
