@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01U8msb68yxAfRP27xxhadfH",
+  "agent_id": "afa9d2441d4841b4b",
+  "task_description": "Land A/B suite in monokl repo",
+  "token_usage": {
+    "input_tokens": 86,
+    "cache_creation_tokens": 189984,
+    "cache_read_tokens": 6458065,
+    "output_tokens": 47130,
+    "api_call_count": 43
+  },
+  "started_at": "2027-01-01T20:11:58.375792-08:00",
+  "completed_at": "2027-01-01T20:25:21.55957-08:00"
+}
