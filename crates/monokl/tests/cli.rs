@@ -1434,3 +1434,193 @@ fn symbols_with_no_file_is_a_usage_error() {
     assert_eq!(stdout(&output), "");
     assert!(stderr(&output).contains("<FILES>..."), "got: {}", stderr(&output));
 }
+
+const EXTRACT_HEADER: &str = "{file,lineStart,lineEnd,nodeKind,parent,name,code}:";
+
+#[test]
+fn extract_prints_the_whole_block_a_name_or_a_line_names_once_in_path_and_line_order() {
+    let output = monokl(&[
+        "extract",
+        "src/utils/validation.ts:9",
+        "src/utils/format.ts:truncateString",
+        "src/utils/validation.ts:validatePrice",
+        "src/utils/format.ts:1",
+    ]);
+    assert_eq!(stderr(&output), "");
+    assert!(output.status.success());
+    assert_eq!(
+        stdout(&output),
+        format!(
+            "extract[3]{EXTRACT_HEADER}\n  \
+             src/utils/format.ts,1,3,function,null,formatCurrency,\"export function formatCurrency(amount: number, currency: string = 'USD'): string {{\\n  return new Intl.NumberFormat('en-US', {{ style: 'currency', currency }}).format(amount);\\n}}\"\n  \
+             src/utils/format.ts,5,8,function,null,truncateString,\"export function truncateString(str: string, maxLength: number): string {{\\n  if (str.length <= maxLength) return str;\\n  return str.slice(0, maxLength - 3) + '...';\\n}}\"\n  \
+             src/utils/validation.ts,8,12,function,null,validatePrice,\"export function validatePrice(price: number): ValidationResult {{\\n  if (price < 0) return {{ valid: false, message: 'Price cannot be negative' }};\\n  if (price > 1_000_000) return {{ valid: false, message: formatCurrency(1_000_000) + ' is the maximum' }};\\n  return {{ valid: true }};\\n}}\"\n"
+        )
+    );
+}
+
+#[test]
+fn extract_pages_whole_blocks_by_tokens_and_names_the_next_offset() {
+    let targets = ["extract", "src/hooks/useCart.ts:15", "src/components/Button.tsx:ButtonProps"];
+    let first = monokl(&[&targets[..], &["--max-tokens", "100"]].concat());
+    assert!(first.status.success(), "stderr: {}", stderr(&first));
+    assert_eq!(
+        stdout(&first),
+        format!(
+            "extract[1]{EXTRACT_HEADER}\n  \
+             src/components/Button.tsx,4,9,interface,null,ButtonProps,\"export interface ButtonProps {{\\n  label: string;\\n  price?: number;\\n  onClick?: () => void;\\n  disabled?: boolean;\\n}}\"\n\
+             totalCount: 2\nhelp[1]: \"showing 1 of 2; next: --offset 1\"\n"
+        )
+    );
+    let next = monokl(&[&targets[..], &["--offset", "1", "--max-tokens", "10"]].concat());
+    assert!(next.status.success(), "stderr: {}", stderr(&next));
+    assert_eq!(stdout(&next), "extract: []\ntotalCount: 2\nhelp[1]: showing 0 of 2; --max-tokens N for more\n");
+    let last = monokl(&[&targets[..], &["--offset", "1"]].concat());
+    let text = stdout(&last);
+    assert!(
+        text.starts_with(&format!("extract[1]{EXTRACT_HEADER}\n  src/hooks/useCart.ts,11,25,function,null,useCart,")),
+        "got: {text}"
+    );
+    assert!(text.ends_with("\ntotalCount: 2\nhelp[1]: showing 1 of 2; last page\n"), "got: {text}");
+}
+
+#[cfg(feature = "lang-rust")]
+#[test]
+fn extract_of_a_rust_name_prints_every_block_that_declares_it_and_a_line_the_innermost_test_code_included() {
+    let dir = mixed_project();
+    let output = monokl_in(dir.path(), &["extract", "src/cart.rs:Cart", "src/cart.rs:16"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        format!(
+            "extract[3]{EXTRACT_HEADER}\n  \
+             src/cart.rs,1,3,struct,null,Cart,\"pub struct Cart {{\\n    items: Vec<u32>,\\n}}\"\n  \
+             src/cart.rs,5,10,impl,null,Cart,\"impl Cart {{\\n    pub fn total_price(&self) -> u32 {{\\n        let sum = self.items.iter().sum();\\n        sum\\n    }}\\n}}\"\n  \
+             src/cart.rs,14,17,function,module tests,total_price_adds_up,\"#[test]\\n    fn total_price_adds_up() {{\\n        assert_eq!(1, 1);\\n    }}\"\n"
+        )
+    );
+    let output = monokl_in(dir.path(), &["extract", "src/cart.rs:7", "src:x"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        format!(
+            "extract[1]{EXTRACT_HEADER}\n  \
+             src/cart.rs,6,9,method,impl Cart,total_price,\"pub fn total_price(&self) -> u32 {{\\n        let sum = self.items.iter().sum();\\n        sum\\n    }}\"\n\
+             help[1]: \"1 file skipped: is a directory; name the files in it: src\"\n"
+        )
+    );
+}
+
+#[test]
+fn extract_of_a_name_or_line_that_names_no_block_fails_with_block_not_found_and_prints_no_rows() {
+    for (target, message) in [
+        ("src/utils/format.ts:formatMoney", "no block named `formatMoney` in src/utils/format.ts"),
+        ("src/index.ts:7", "no block at line 7 in src/index.ts"),
+    ] {
+        let output = monokl(&["extract", "src/utils/format.ts:formatCurrency", target]);
+        assert_eq!(output.status.code(), Some(1), "{target}");
+        assert_eq!(stdout(&output), "", "{target}");
+        let path = target.split_once(':').unwrap().0;
+        assert_eq!(
+            stderr(&output),
+            format!(
+                "error: not_found\nmessage: \"block_not_found: {message}\"\nexit_code: 1\n\
+                 help[1]: \"list the names it declares and their lines with: monokl symbols {path} --tests\"\n"
+            ),
+            "{target}"
+        );
+    }
+}
+
+/// `extract` finds what `symbols` lists: a one-line getter by its line and a two-line method and an associated
+/// constant by name, none of which a search returns as a block of its own.
+#[test]
+fn extract_finds_the_short_members_symbols_lists() {
+    let output = monokl_in(&symbols_fixture(), &["extract", "members.ts:5", "members.ts:has", "members.rs:LIMIT"]);
+    assert_eq!(stderr(&output), "");
+    assert!(output.status.success());
+    assert_eq!(
+        stdout(&output),
+        format!(
+            "extract[3]{EXTRACT_HEADER}\n  \
+             members.rs,6,6,variable,impl Ledger,LIMIT,\"pub const LIMIT: u64 = 100;\"\n  \
+             members.ts,5,5,method,class Cart,size,\"get size(): number {{ return this.items.length; }}\"\n  \
+             members.ts,7,8,method,class Cart,has,\"has(item: string): boolean {{\\n    return this.items.includes(item); }}\"\n"
+        )
+    );
+}
+
+#[test]
+fn extract_of_a_missing_file_fails_with_a_not_found_error() {
+    let output = monokl(&["extract", "src/utils/format.ts:formatCurrency", "src/missing.ts:x"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(
+        stderr(&output),
+        "error: not_found\nmessage: \"io: failed to read src/missing.ts\"\ncauses[1]: No such file or directory (os error 2)\nexit_code: 1\n"
+    );
+}
+
+#[test]
+fn extract_of_a_target_without_a_block_is_a_usage_error() {
+    let output = monokl(&["extract", "src/utils/format.ts"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(stdout(&output), "");
+    assert!(
+        stderr(&output).contains("`src/utils/format.ts` is not FILE:NAME or FILE:LINE"),
+        "got: {}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn count_tokens_prints_each_file_as_named_and_the_total_and_reports_a_directory() {
+    let output = monokl(&["count-tokens", "src/utils/format.ts", "src/utils/validation.ts", "src"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let bytes = |file: &str| std::fs::metadata(fixture().join(file)).unwrap().len().div_ceil(3);
+    let (format, validation) = (bytes("src/utils/format.ts"), bytes("src/utils/validation.ts"));
+    assert_eq!((format, validation), (113, 156));
+    assert_eq!(
+        stdout(&output),
+        "tokens[2]{file,tokens}:\n  src/utils/format.ts,113\n  src/utils/validation.ts,156\ntotalTokens: 269\n\
+         help[1]: \"1 file skipped: is a directory; name the files in it: src\"\n"
+    );
+}
+
+#[test]
+fn count_tokens_reports_a_file_that_is_not_regular_instead_of_counting_its_size() {
+    let output = monokl(&["count-tokens", "src/utils/format.ts", "/dev/null"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "tokens[1]{file,tokens}:\n  src/utils/format.ts,113\ntotalTokens: 113\n\
+         help[1]: \"1 file skipped: not a regular file; pipe it to --stdin: /dev/null\"\n"
+    );
+}
+
+#[test]
+fn count_tokens_counts_standard_input_as_a_row_with_no_file() {
+    use std::io::Write as _;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_monokl"))
+        .args(["count-tokens", "--stdin"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"hello world").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(stdout(&output), "tokens[1]{file,tokens}:\n  null,4\ntotalTokens: 4\n");
+}
+
+#[test]
+fn count_tokens_of_a_missing_file_fails_with_a_not_found_error() {
+    let output = monokl(&["count-tokens", "src/utils/format.ts", "src/missing.ts"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(
+        stderr(&output),
+        "error: not_found\nmessage: \"io: failed to read src/missing.ts\"\ncauses[1]: No such file or directory (os error 2)\nexit_code: 1\n"
+    );
+}

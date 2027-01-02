@@ -65,7 +65,23 @@ impl Default for Budget {
 /// assert_eq!(count_tokens("hello world"), 4);
 /// ```
 pub fn count_tokens(text: &str) -> usize {
-    text.len().div_ceil(3)
+    tokens_in_bytes(text.len())
+}
+
+/// Returns the estimated token count of a text of `bytes` bytes, as [`count_tokens`] counts one, so a file or a stream
+/// can be counted without being held.
+///
+/// # Examples
+///
+/// ```
+/// use monokl::budget::tokens_in_bytes;
+///
+/// assert_eq!(tokens_in_bytes(0), 0);
+/// assert_eq!(tokens_in_bytes(11), 4);
+/// ```
+#[must_use]
+pub fn tokens_in_bytes(bytes: usize) -> usize {
+    bytes.div_ceil(3)
 }
 
 /// How many leading rows of `row_texts`, the printed text of each row in order, fit in one page of at most `max_rows`

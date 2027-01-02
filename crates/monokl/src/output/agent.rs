@@ -2,6 +2,7 @@
 use std::collections::BTreeMap;
 
 use camino::Utf8Path;
+use michi::response::DEFAULT_TRUNCATE_CELLS;
 use michi::toon::Value;
 
 use super::sanitize;
@@ -225,14 +226,18 @@ pub fn search_row_texts(blocks: &[RankedBlock], snippet_lines: usize) -> Vec<Str
     for chunk in blocks.chunks(MAX_ROWS) {
         let rows =
             chunk.iter().map(|block| search_row(block, top_score, snippet_lines, &mut escaped).to_vec()).collect();
-        texts.extend(row_lines("search", &SEARCH_FIELDS, rows));
+        texts.extend(row_lines("search", &SEARCH_FIELDS, rows, DEFAULT_TRUNCATE_CELLS));
     }
     texts
 }
 
-/// The lines michi prints for `rows` in one table of `fields`, indentation included and newlines left out.
-fn row_lines(command: &str, fields: &[&str], rows: Vec<Vec<Value>>) -> Vec<String> {
-    let rendered = michi::AgentResponse::new(command).items(rows, fields).render(michi::OutputFormat::Text);
+/// The lines michi prints for `rows` in one table of `fields`, with string cells cut at `cell_limit` chars, indentation
+/// included and newlines left out.
+fn row_lines(command: &str, fields: &[&str], rows: Vec<Vec<Value>>, cell_limit: usize) -> Vec<String> {
+    let rendered = michi::AgentResponse::new(command)
+        .items(rows, fields)
+        .truncate_cells_at(cell_limit)
+        .render(michi::OutputFormat::Text);
     // Rows are the indented lines under the header. michi prints blocks that are not rows (`truncated[N]{..}:` for a cut
     // cell, `totalCount`) at column 0 after them, and those must not count as rows.
     rendered.lines().skip(1).take_while(|line| line.starts_with(' ')).map(str::to_owned).collect()
@@ -376,19 +381,19 @@ pub fn symbol_row_texts(blocks: &[CodeBlock]) -> Vec<String> {
     let mut texts = Vec::with_capacity(blocks.len());
     for chunk in blocks.chunks(MAX_SYMBOL_ROWS) {
         let rows = chunk.iter().map(|block| symbol_row(block, &mut escaped).to_vec()).collect();
-        texts.extend(row_lines("symbols", &SYMBOLS_FIELDS, rows));
+        texts.extend(row_lines("symbols", &SYMBOLS_FIELDS, rows, DEFAULT_TRUNCATE_CELLS));
     }
     texts
 }
 
-/// One page of a symbols listing, as the CLI cut it.
+/// One page of a symbols or extract listing, as the CLI cut it.
 #[derive(Debug, Clone, Copy)]
 pub struct SymbolsPage<'a> {
     /// The rows of the page.
     pub rows: &'a [CodeBlock],
-    /// How many symbols the listing has, over every page.
+    /// How many blocks the listing has, over every page.
     pub total: usize,
-    /// How many symbols come before the page.
+    /// How many blocks come before the page.
     pub offset: usize,
     /// What was skipped or only partly understood.
     pub diagnostics: &'a [Diagnostic],
@@ -399,8 +404,21 @@ pub struct SymbolsPage<'a> {
 pub fn render_symbols(page: &SymbolsPage<'_>) -> String {
     let mut escaped = 0;
     let rows: Vec<Vec<Value>> = page.rows.iter().map(|block| symbol_row(block, &mut escaped).to_vec()).collect();
-    let fields = SYMBOLS_FIELDS.iter().map(|field| (*field).to_owned()).collect();
-    let section = michi::Section::toon("symbols", fields, rows).total_count(Some(page.total));
+    render_block_page("symbols", &SYMBOLS_FIELDS, rows, page, escaped, DEFAULT_TRUNCATE_CELLS)
+}
+
+/// A page of block `rows` as a TOON table of `fields` under `command`, with string cells cut at `cell_limit` chars,
+/// followed by the count, the paging hint and the diagnostics. `escaped` arrives holding the escapes in the rows.
+fn render_block_page(
+    command: &str,
+    fields: &[&str],
+    rows: Vec<Vec<Value>>,
+    page: &SymbolsPage<'_>,
+    mut escaped: usize,
+    cell_limit: usize,
+) -> String {
+    let fields = fields.iter().map(|field| (*field).to_owned()).collect();
+    let section = michi::Section::toon(command, fields, rows).total_count(Some(page.total));
     let shown = michi::TruncationOutcome::new(page.rows.iter().collect(), page.total);
     let mut hints: Vec<michi::Hint> = shown.hint(symbols_guidance(page)).into_iter().collect();
     hints.extend(
@@ -411,7 +429,11 @@ pub fn render_symbols(page: &SymbolsPage<'_>) -> String {
     if escaped > 0 {
         hints.push(michi::Hint::new(sanitize::note(escaped)));
     }
-    michi::AgentResponse::new("symbols").section(section).hints(hints).render(michi::OutputFormat::Text)
+    michi::AgentResponse::new(command)
+        .section(section)
+        .hints(hints)
+        .truncate_cells_at(cell_limit)
+        .render(michi::OutputFormat::Text)
 }
 
 /// What the hint under a cut symbols page tells a reader to do to see more: the next `--offset`, or `--max-tokens` when
@@ -429,6 +451,68 @@ fn symbols_guidance(page: &SymbolsPage<'_>) -> String {
     } else {
         format!("next: --offset {end}")
     }
+}
+
+const EXTRACT_FIELDS: [&str; 7] = ["file", "lineStart", "lineEnd", "nodeKind", "parent", "name", "code"];
+
+/// The most rows one extract table can print, for the reason [`MAX_ROWS`] gives.
+pub const MAX_EXTRACT_ROWS: usize = michi::toon::MAX_CELLS / EXTRACT_FIELDS.len();
+
+/// The cells of one extract row: the block's place and its whole code. `escaped` counts the characters shown as escapes.
+fn extract_row(block: &CodeBlock, escaped: &mut usize) -> [Value; 7] {
+    [
+        text_cell(block.file.as_str(), escaped),
+        Value::from(block.line_start),
+        Value::from(block.line_end),
+        text_cell(block.node_kind.as_str(), escaped),
+        parent_cell(block.parent.as_ref(), escaped),
+        opt_cell(block.name.as_deref(), escaped),
+        text_cell(&block.code, escaped),
+    ]
+}
+
+/// The line `monokl extract` prints for each of `blocks`, as [`symbol_row_texts`] does for symbols. No cell is cut, so
+/// each line holds the whole block.
+pub fn extract_row_texts(blocks: &[CodeBlock]) -> Vec<String> {
+    let mut escaped = 0;
+    let mut texts = Vec::with_capacity(blocks.len());
+    for chunk in blocks.chunks(MAX_EXTRACT_ROWS) {
+        let rows = chunk.iter().map(|block| extract_row(block, &mut escaped).to_vec()).collect();
+        texts.extend(row_lines("extract", &EXTRACT_FIELDS, rows, usize::MAX));
+    }
+    texts
+}
+
+/// Renders `monokl count-tokens`: a TOON table of each file, `null` for standard input, and its estimated tokens, the
+/// total over them, then one line per diagnostic. Escapes are as in [`render_search`].
+pub fn render_token_counts(counts: &[(Option<&Utf8Path>, usize)], diagnostics: &[Diagnostic]) -> String {
+    let mut escaped = 0;
+    let rows: Vec<Vec<Value>> = counts
+        .iter()
+        .map(|(file, tokens)| vec![opt_cell(file.map(Utf8Path::as_str), &mut escaped), Value::from(*tokens)])
+        .collect();
+    let total = counts.iter().fold(0usize, |total, (_, tokens)| total.saturating_add(*tokens));
+    let mut hints: Vec<michi::Hint> = diagnostic_lines(diagnostics)
+        .into_iter()
+        .map(|line| michi::Hint::new(sanitize::escape(&line, &mut escaped).into_owned()))
+        .collect();
+    if escaped > 0 {
+        hints.push(michi::Hint::new(sanitize::note(escaped)));
+    }
+    let total = i64::try_from(total).unwrap_or(i64::MAX);
+    michi::AgentResponse::new("tokens")
+        .section(michi::Section::toon("tokens", vec!["file".to_owned(), "tokens".to_owned()], rows))
+        .section(michi::Section::kv("total", vec![michi::KvItem::new("totalTokens", michi::KvValue::Int(total))]))
+        .hints(hints)
+        .render(michi::OutputFormat::Text)
+}
+
+/// Renders a page of extracted blocks as [`render_symbols`] renders symbols, with each block's whole code in its `code`
+/// cell: michi cuts no cell, because the token budget already chose which whole blocks fit.
+pub fn render_extract(page: &SymbolsPage<'_>) -> String {
+    let mut escaped = 0;
+    let rows: Vec<Vec<Value>> = page.rows.iter().map(|block| extract_row(block, &mut escaped).to_vec()).collect();
+    render_block_page("extract", &EXTRACT_FIELDS, rows, page, escaped, usize::MAX)
 }
 
 #[cfg(test)]
@@ -1538,6 +1622,7 @@ impl ToDomainError for MonoklError {
             MonoklError::NonUtf8Path { .. } => "non_utf8_path",
             MonoklError::TooManyTerms { .. } => "too_many_terms",
             MonoklError::QueryTooLong { .. } => "query_too_long",
+            MonoklError::BlockNotFound { .. } => "block_not_found",
         }
     }
 
@@ -1551,6 +1636,7 @@ impl ToDomainError for MonoklError {
             | MonoklError::QueryTooLong { .. } => ErrorCode::InvalidInput,
             MonoklError::Io(err) => io_error_code(err.io_kind()),
             MonoklError::Walk { source, .. } => walk_error_code(source),
+            MonoklError::BlockNotFound { .. } => ErrorCode::NotFound,
         };
 
         // The message and causes are escaped after from_error_with_causes, which redacts them and skips a cause the
@@ -1571,7 +1657,8 @@ impl ToDomainError for MonoklError {
             | MonoklError::Walk { .. }
             | MonoklError::NonUtf8Path { .. }
             | MonoklError::TooManyTerms { .. }
-            | MonoklError::QueryTooLong { .. } => domain_err,
+            | MonoklError::QueryTooLong { .. }
+            | MonoklError::BlockNotFound { .. } => domain_err,
         };
 
         domain_err = match self {
@@ -1580,6 +1667,13 @@ impl ToDomainError for MonoklError {
             }
             MonoklError::QueryTooLong { bytes, limit } => {
                 domain_err.hint(format!("your query is {bytes} bytes; the limit is {limit}"))
+            }
+            MonoklError::BlockNotFound { path, .. } => {
+                // The message was redacted and escaped above; the hint repeats the path, so it gets both too.
+                let path = michi::redact::redact_common_shapes(path.as_str());
+                let path = sanitize::escape(&path, &mut escaped).into_owned();
+                domain_err
+                    .hint(format!("list the names it declares and their lines with: monokl symbols {path} --tests"))
             }
             MonoklError::Io(_)
             | MonoklError::Walk { .. }
@@ -1597,6 +1691,7 @@ impl ToDomainError for MonoklError {
 #[cfg(test)]
 mod error_tests {
     use super::*;
+    use crate::types::BlockTarget;
     use camino::Utf8PathBuf;
 
     #[test]
@@ -1607,14 +1702,18 @@ mod error_tests {
             MonoklError::NonUtf8Path { path: std::path::PathBuf::from("/bad") },
             MonoklError::TooManyTerms { count: 1, limit: 1 },
             MonoklError::QueryTooLong { bytes: 2, limit: 1 },
+            MonoklError::BlockNotFound { path: Utf8PathBuf::from("a.ts"), target: BlockTarget::Name("a".to_owned()) },
         ];
-        assert_eq!(errs.len(), 5);
+        assert_eq!(errs.len(), 6);
         let codes: Vec<&str> = errs.iter().map(ToDomainError::monokl_code).collect();
-        assert_eq!(codes, vec!["walk", "regex_build", "non_utf8_path", "too_many_terms", "query_too_long"]);
+        assert_eq!(
+            codes,
+            vec!["walk", "regex_build", "non_utf8_path", "too_many_terms", "query_too_long", "block_not_found"]
+        );
         let mut dedup = codes.clone();
         dedup.sort_unstable();
         dedup.dedup();
-        assert_eq!(dedup.len(), 5, "all monokl_code() values must be distinct");
+        assert_eq!(dedup.len(), 6, "all monokl_code() values must be distinct");
         for c in &codes {
             assert!(!c.is_empty() && !c.contains(' '), "code must be non-empty with no whitespace: {c:?}");
         }
@@ -1729,6 +1828,33 @@ mod error_tests {
         assert_eq!(domain_err.message(), "query_too_long: query is too long: 5000 bytes > 4096");
         let hints: Vec<&str> = domain_err.hints().iter().map(michi::Hint::as_str).collect();
         assert_eq!(hints, ["your query is 5000 bytes; the limit is 4096"]);
+    }
+
+    #[test]
+    fn a_missing_block_is_not_found_and_names_the_command_that_lists_the_file() {
+        let line = std::num::NonZeroUsize::MIN.saturating_add(3);
+        let err = MonoklError::BlockNotFound { path: Utf8PathBuf::from("src/a.rs"), target: BlockTarget::Line(line) };
+        assert_eq!(
+            err.to_domain_error().render(michi::OutputFormat::Text),
+            "error: not_found\nmessage: \"block_not_found: no block at line 4 in src/a.rs\"\nexit_code: 1\n\
+             help[1]: \"list the names it declares and their lines with: monokl symbols src/a.rs --tests\""
+        );
+    }
+
+    #[test]
+    fn the_hint_of_a_missing_block_redacts_and_escapes_the_path_as_the_message_does() {
+        let path = Utf8PathBuf::from("a\u{202e}/token=abc");
+        let err = MonoklError::BlockNotFound { path, target: BlockTarget::Name("a".to_owned()) };
+        let domain_err = err.to_domain_error();
+        assert_eq!(domain_err.message(), "block_not_found: no block named `a` in a\\u{202e}/token=[REDACTED]");
+        let hints: Vec<&str> = domain_err.hints().iter().map(michi::Hint::as_str).collect();
+        assert_eq!(
+            hints,
+            [
+                "list the names it declares and their lines with: monokl symbols a\\u{202e}/token=[REDACTED] --tests",
+                "2 invisible or control characters are shown as \\u{XXXX} escapes"
+            ]
+        );
     }
 
     #[test]
@@ -2076,5 +2202,108 @@ mod symbols_tests {
     fn max_symbol_rows_is_the_most_rows_one_michi_table_of_symbol_columns_holds() {
         assert!(MAX_SYMBOL_ROWS * SYMBOLS_FIELDS.len() <= michi::toon::MAX_CELLS);
         assert!((MAX_SYMBOL_ROWS + 1) * SYMBOLS_FIELDS.len() > michi::toon::MAX_CELLS);
+    }
+}
+
+#[cfg(test)]
+mod extract_tests {
+    use camino::Utf8PathBuf;
+
+    use super::*;
+    use crate::types::{DiagnosticKind, ParentContext, SymbolKind};
+
+    fn block(name: &str, line: usize, code: &str) -> CodeBlock {
+        CodeBlock {
+            file: Utf8PathBuf::from("src/a.rs"),
+            line_start: line,
+            line_end: line + code.lines().count() - 1,
+            node_kind: SymbolKind::Method,
+            span: 0..code.len(),
+            parent_index: Some(0),
+            name: Some(name.to_owned()),
+            symbol_signature: None,
+            signature_span: None,
+            where_start: None,
+            code: code.into(),
+            matched_lines: Vec::new(),
+            parent: Some(ParentContext { kind: SymbolKind::Impl, name: "Cart".to_owned() }),
+        }
+    }
+
+    fn page<'a>(rows: &'a [CodeBlock], total: usize, offset: usize, diagnostics: &'a [Diagnostic]) -> String {
+        render_extract(&SymbolsPage { rows, total, offset, diagnostics })
+    }
+
+    #[test]
+    fn a_block_prints_its_whole_code_in_one_cell_with_its_place() {
+        let rows = [block("new", 4, "pub fn new() -> Self {\n        Cart { \"a\": 1 }\n    }")];
+        assert_eq!(
+            page(&rows, 1, 0, &[]),
+            "extract[1]{file,lineStart,lineEnd,nodeKind,parent,name,code}:\n  \
+             src/a.rs,4,6,method,impl Cart,new,\"pub fn new() -> Self {\\n        Cart { \\\"a\\\": 1 }\\n    }\""
+        );
+    }
+
+    #[test]
+    fn no_code_cell_is_cut_however_long_and_the_row_text_the_budget_measures_is_the_printed_row() {
+        let code = format!("fn long() {{\n{}\n}}", "    x();\n".repeat(400));
+        let rows = [block("long", 1, &code)];
+        let printed = page(&rows, 1, 0, &[]);
+        assert!(!printed.contains("truncated"), "got: {printed}");
+        assert_eq!(printed.lines().nth(1).map(str::len), Some(extract_row_texts(&rows)[0].len()));
+        assert_eq!(extract_row_texts(&rows), printed.lines().skip(1).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_cut_page_names_the_next_offset_and_diagnostics_follow() {
+        let rows = [block("new", 4, "fn new() {}")];
+        let diagnostics = [Diagnostic {
+            kind: DiagnosticKind::Skipped,
+            path: Some(Utf8PathBuf::from("notes.md")),
+            message: "no analyzer for this file".to_owned(),
+        }];
+        assert_eq!(
+            page(&rows, 3, 0, &diagnostics),
+            "extract[1]{file,lineStart,lineEnd,nodeKind,parent,name,code}:\n  \
+             src/a.rs,4,4,method,impl Cart,new,\"fn new() {}\"\ntotalCount: 3\n\
+             help[2]: \"showing 1 of 3; next: --offset 1\",\"1 file skipped: no analyzer for this file: notes.md\""
+        );
+    }
+
+    #[test]
+    fn a_hidden_character_in_code_prints_as_an_escape_and_is_counted() {
+        let rows = [block("a", 1, "fn a() { \"\u{202e}\" }")];
+        assert_eq!(
+            page(&rows, 1, 0, &[]),
+            "extract[1]{file,lineStart,lineEnd,nodeKind,parent,name,code}:\n  \
+             src/a.rs,1,1,method,impl Cart,a,\"fn a() { \\\"\\\\u{202e}\\\" }\"\n\
+             help[1]: \"1 invisible or control character is shown as a \\\\u{XXXX} escape\""
+        );
+    }
+
+    #[test]
+    fn max_extract_rows_is_the_most_rows_one_michi_table_of_extract_columns_holds() {
+        assert!(MAX_EXTRACT_ROWS * EXTRACT_FIELDS.len() <= michi::toon::MAX_CELLS);
+        assert!((MAX_EXTRACT_ROWS + 1) * EXTRACT_FIELDS.len() > michi::toon::MAX_CELLS);
+    }
+
+    #[test]
+    fn token_counts_print_one_row_per_file_and_the_total() {
+        let (a, b) = (Utf8PathBuf::from("a.ts"), Utf8PathBuf::from("b.ts"));
+        let diagnostics = [Diagnostic {
+            kind: DiagnosticKind::Skipped,
+            path: Some(Utf8PathBuf::from("src")),
+            message: "is a directory; name the files in it".to_owned(),
+        }];
+        assert_eq!(
+            render_token_counts(&[(Some(&a), 3), (Some(&b), 40)], &diagnostics),
+            "tokens[2]{file,tokens}:\n  a.ts,3\n  b.ts,40\ntotalTokens: 43\n\
+             help[1]: \"1 file skipped: is a directory; name the files in it: src\""
+        );
+    }
+
+    #[test]
+    fn standard_input_is_a_row_with_no_file() {
+        assert_eq!(render_token_counts(&[(None, 4)], &[]), "tokens[1]{file,tokens}:\n  null,4\ntotalTokens: 4");
     }
 }
