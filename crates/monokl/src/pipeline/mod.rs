@@ -788,7 +788,7 @@ mod tests {
             node_kind: SymbolKind::Function,
             span: from..from + code.len(),
             parent_index: None,
-            code,
+            code: code.into(),
             symbol_signature: None,
             signature_span: None,
             where_start: None,
@@ -1160,7 +1160,7 @@ mod tests {
                 node_kind: SymbolKind::Function,
                 span: 0..code.len(),
                 parent_index: None,
-                code: code.to_owned(),
+                code: code.into(),
                 symbol_signature: None,
                 signature_span: None,
                 where_start: None,
@@ -1616,11 +1616,8 @@ class Foo {
         std::fs::write(dir.path().join("a.ts"), b"\xff a() {} b_needle() {}\n").unwrap();
         let root = Utf8PathBuf::from_path_buf(dir.path().canonicalize().unwrap()).unwrap();
         let registry = registry(|path, source| {
-            let at = |text: &str| CodeBlock {
-                span: span_of(source, text),
-                code: text.to_owned(),
-                ..block(path, source, 1, 1)
-            };
+            let at =
+                |text: &str| CodeBlock { span: span_of(source, text), code: text.into(), ..block(path, source, 1, 1) };
             Ok((vec![at("a() {}"), at("b_needle() {}")], false))
         });
         let result = search(&registry, &request(&root, "b_needle")).unwrap();

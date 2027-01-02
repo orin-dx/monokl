@@ -202,7 +202,7 @@ mod tests {
                 node_kind: SymbolKind::Function,
                 span: 0..code.len(),
                 parent_index: None,
-                code: code.to_owned(),
+                code: code.into(),
                 symbol_signature: None,
                 signature_span: None,
                 where_start: None,
@@ -217,7 +217,7 @@ mod tests {
 
     /// Budgets with the block's code as its printed row, which is all these tests need from the row seam.
     fn apply(ranked: Vec<RankedBlock>, total_before: usize, budget: &Budget) -> SearchResponse {
-        let texts: Vec<String> = ranked.iter().map(|b| b.block.code.clone()).collect();
+        let texts: Vec<String> = ranked.iter().map(|b| b.block.code.to_string()).collect();
         apply_budget(ranked, total_before, budget, &texts, Vec::new())
     }
 
@@ -244,7 +244,7 @@ mod tests {
         let budget = Budget { max_results: usize::MAX, max_tokens: usize::MAX, min_score, offset: 0 };
         let ranked = scored(scores);
         let total = ranked.len();
-        let texts: Vec<String> = ranked.iter().map(|b| b.block.code.clone()).collect();
+        let texts: Vec<String> = ranked.iter().map(|b| b.block.code.to_string()).collect();
         ranks(&apply_budget(ranked, total, &budget, &texts, Vec::new()))
     }
 
@@ -315,7 +315,7 @@ mod tests {
         let at = |max_results, scores: &[f64]| {
             let ranked = scored(scores);
             let total = ranked.len();
-            let texts: Vec<String> = ranked.iter().map(|b| b.block.code.clone()).collect();
+            let texts: Vec<String> = ranked.iter().map(|b| b.block.code.to_string()).collect();
             let budget = Budget { max_results, max_tokens: usize::MAX, min_score: 0.3, offset: 0 };
             apply_budget(ranked, total, &budget, &texts, Vec::new())
         };
@@ -330,7 +330,7 @@ mod tests {
     #[test]
     fn the_response_counts_the_rows_each_rule_cut() {
         let ranked = scored(&then(&[1.0; 9], 0.1, 2));
-        let texts: Vec<String> = ranked.iter().map(|b| b.block.code.clone()).collect();
+        let texts: Vec<String> = ranked.iter().map(|b| b.block.code.to_string()).collect();
 
         let by_relevance = apply_budget(ranked.clone(), 11, &Budget::default(), &texts, Vec::new());
         assert_eq!(ranks(&by_relevance), one_to(9));
@@ -474,7 +474,7 @@ mod tests {
     fn page(scores: &[f64], offset: usize, max_results: usize) -> SearchResponse {
         let ranked = scored(scores);
         let total = ranked.len();
-        let texts: Vec<String> = ranked.iter().map(|b| b.block.code.clone()).collect();
+        let texts: Vec<String> = ranked.iter().map(|b| b.block.code.to_string()).collect();
         let budget = Budget { max_results, offset, ..Budget::default() };
         apply_budget(ranked, total, &budget, &texts, Vec::new())
     }

@@ -196,7 +196,7 @@ mod tests {
         result
             .blocks
             .iter()
-            .map(|b| (b.file.file_name().unwrap().to_owned(), b.line_start, b.line_end, b.code.clone()))
+            .map(|b| (b.file.file_name().unwrap().to_owned(), b.line_start, b.line_end, b.code.to_string()))
             .collect()
     }
 
@@ -271,7 +271,8 @@ mod tests {
     #[test]
     fn two_declarations_on_one_line_are_both_returned_for_that_line() {
         let (_dir, root) = tree(&[("a.ts", b"export const a = 1; export const b = 2;\n")]);
-        let codes: Vec<String> = run(&[at(&root.join("a.ts"), 1)]).blocks.into_iter().map(|b| b.code).collect();
+        let codes: Vec<String> =
+            run(&[at(&root.join("a.ts"), 1)]).blocks.into_iter().map(|b| b.code.to_string()).collect();
         assert_eq!(codes, vec!["export const a = 1;", "export const b = 2;"]);
     }
 

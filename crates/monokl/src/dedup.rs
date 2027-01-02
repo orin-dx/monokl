@@ -38,7 +38,7 @@ use crate::types::{CodeBlock, RankedBlock};
 ///         node_kind: SymbolKind::Function,
 ///         span,
 ///         parent_index: None,
-///         code: String::new(),
+///         code: "".into(),
 ///         symbol_signature: None,
 ///         signature_span: None,
 ///         where_start: None,
@@ -220,7 +220,7 @@ mod tests {
                 node_kind: SymbolKind::Function,
                 span,
                 parent_index: None,
-                code: String::new(),
+                code: "".into(),
                 symbol_signature: None,
                 signature_span: None,
                 where_start: None,
@@ -239,7 +239,7 @@ mod tests {
         first.block.line_start = 10;
         first.block.line_end = 20;
         first.block.node_kind = SymbolKind::Class;
-        first.block.code = "class A {}".to_string();
+        first.block.code = "class A {}".into();
         first.block.symbol_signature = Some("class A".to_string());
         first.block.signature_span = Some(10..17);
         first.block.parent_index = Some(3);
@@ -249,7 +249,7 @@ mod tests {
         first.block.parent = Some(ParentContext { kind: SymbolKind::Module, name: "m".to_string() });
         let duplicate = ranked("a.ts", 12..19, 8);
         let mut other = ranked("b.ts", 1..4, 9);
-        other.block.code = "fn b() {}".to_string();
+        other.block.code = "fn b() {}".into();
         other.final_score = 0.75;
 
         let out = dedup_blocks(vec![first.clone(), duplicate, other.clone()]);
