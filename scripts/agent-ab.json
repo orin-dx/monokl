@@ -1,0 +1,69 @@
+{
+ "arms": {
+  "A": {
+   "tools": "Read,Grep,Glob",
+   "allowed": [
+    "Read",
+    "Grep",
+    "Glob"
+   ],
+   "monokl": false
+  },
+  "B": {
+   "tools": "Read,Grep,Glob,Bash",
+   "allowed": [
+    "Read",
+    "Grep",
+    "Glob",
+    "Bash(monokl:*)"
+   ],
+   "monokl": true
+  }
+ },
+ "models": [
+  "claude-haiku-5-5",
+  "claude-sonnet-5-5"
+ ],
+ "runs_per_arm": 4,
+ "max_turns": 40,
+ "max_budget_usd_per_session": 2.0,
+ "timeout_seconds": 900,
+ "selection": {
+  "per_language": 10,
+  "per_repo": 2,
+  "max_gold_files": 6,
+  "min_ceiling": 0.5
+ },
+ "tasks": [
+  "Multi-SWE-Bench__typescript__maintenance__bugfix__7ee2742e",
+  "Multi-SWE-Bench__typescript__maintenance__bugfix__04c51be7",
+  "Multi-SWE-Bench__typescript__maintenance__bugfix__2186b6b3",
+  "Multi-SWE-Bench__typescript__maintenance__bugfix__8d36ca39",
+  "SWE-PolyBench__typescript__maintenance__bugfix__4f3cb6be",
+  "Multi-SWE-Bench__typescript__maintenance__bugfix__8d780f70",
+  "SWE-PolyBench__typescript__evolution__feature__34826a6a",
+  "SWE-PolyBench__typescript__maintenance__bugfix__05b26677",
+  "SWE-PolyBench__typescript__maintenance__bugfix__48468065",
+  "SWE-PolyBench__typescript__evolution__feature__41cd3842",
+  "SWE-PolyBench__javascript__maintenance__bugfix__9ca0e415",
+  "SWE-PolyBench__javascript__maintenance__bugfix__4d090fc6",
+  "Multi-SWE-Bench__javascript__maintenance__bugfix__0ed92fe3",
+  "Multi-SWE-Bench__javascript__maintenance__bugfix__eea782b2",
+  "Multi-SWE-Bench__javascript__maintenance__bugfix__0ed136bf",
+  "SWE-PolyBench__javascript__maintenance__bugfix__d6eb75d7",
+  "SWE-PolyBench__javascript__maintenance__bugfix__6888b9ab",
+  "Multi-SWE-Bench__javascript__maintenance__bugfix__f9c6210a",
+  "Multi-SWE-Bench__javascript__maintenance__bugfix__98bbaed2",
+  "SWE-PolyBench__javascript__maintenance__bugfix__9b08d665",
+  "Multi-SWE-Bench__rust__maintenance__bugfix__7df7e1c0",
+  "Multi-SWE-Bench__rust__maintenance__bugfix__aa16b8b2",
+  "Multi-SWE-Bench__rust__maintenance__bugfix__1b6e3d94",
+  "Multi-SWE-Bench__rust__maintenance__bugfix__1cec09c7",
+  "Multi-SWE-Bench__rust__maintenance__bugfix__5baf9739",
+  "Multi-SWE-Bench__rust__maintenance__bugfix__4d5c77ad",
+  "Multi-SWE-Bench__rust__maintenance__bugfix__88eb056b",
+  "Multi-SWE-Bench__rust__maintenance__bugfix__fecd5288",
+  "Multi-SWE-Bench__rust__maintenance__bugfix__25df8223",
+  "Multi-SWE-Bench__rust__maintenance__bugfix__3d14ae47"
+ ]
+}
