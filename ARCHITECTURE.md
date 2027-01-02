@@ -26,7 +26,7 @@ flowchart TB
     S5["5 · Block retrieval<br/>analyze survivors, keep only blocks overlapping a matched line"]
     S6["6 · BM25 rank — K1=1.5, B=0.5<br/>x node-type boost (functions over modules, an impl below the type it wraps)<br/>x name-match boost (query words in the declared name; a name token stands for a longer query term it starts with)"]
     S7["7 · Dedup<br/>drop blocks sharing &gt;50% of their bytes with a higher-ranked block in the same file"]
-    S8["8 · Budget<br/>relevance cut with a floor of 8 rows (--min-score), --offset, --max-results and --max-tokens; each row gets a relevance percent of the top row; a help line says how many were cut and which flag brings them back"]
+    S8["8 · Budget<br/>relevance cut (--min-score), --offset, --max-results and --max-tokens; each row gets a relevance percent of the top row; a help line says how many were cut and which flag brings them back"]
 
     S1 --> S2 --> S3 --> S4 --> S5 --> S6 --> S7 --> S8
 

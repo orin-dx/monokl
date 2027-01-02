@@ -62,7 +62,7 @@ struct SearchArgs {
     /// Searches only this language: typescript, javascript or rust.
     #[arg(long, value_enum)]
     language: Option<Language>,
-    /// The most results to print. It also caps the rows `--min-score` keeps, so it can cut below the first eight.
+    /// The most results to print. It also caps the rows `--min-score` keeps.
     /// A page holds at most 125000 rows, the most one response can print; `--offset` reaches the rest.
     #[arg(long, default_value_t = Budget::default().max_results)]
     max_results: usize,
@@ -73,7 +73,7 @@ struct SearchArgs {
     /// The most estimated tokens (one per three bytes) across the printed rows.
     #[arg(long, default_value_t = Budget::default().max_tokens)]
     max_tokens: usize,
-    /// Drops the rows scoring below this fraction of the top row's score, but never one of the first eight. A row's
+    /// Drops the rows scoring below this fraction of the top row's score, but never the top row. A row's
     /// `relevance` column is its percent of the top row's score, so the rows dropped are those with a `relevance` below
     /// 100 times this. 0 keeps every row up to `--max-results`; 1 keeps only the rows that tie with the top.
     #[arg(long, value_name = "FRACTION", default_value_t = Budget::default().min_score, value_parser = parse_min_score)]
